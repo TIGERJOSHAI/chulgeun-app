@@ -3,6 +3,17 @@
 
 /* ---------- constants ---------- */
 const CFG=window.APP_CONFIG||{};
+const VERSION="2026.12.01-2";
+/* People sign in with an id. The auth server wants an email-shaped name, so an id is kept
+   as id@ID_DOMAIN; no mail is ever sent there. Accounts made earlier with a real email
+   keep working: anything typed with an @ is used as it is. */
+const ID_DOMAIN=CFG.idDomain||(function(){try{return new URL(CFG.url).hostname;}catch(e){return "";}})();
+const ID_RE=/^[a-z0-9](?:[a-z0-9]|[._-](?=[a-z0-9])){3,19}$/;
+const toEmail=v=>{const t=String(v||"").trim();return t.indexOf("@")>=0?t:t.toLowerCase()+"@"+ID_DOMAIN;};
+const idOf=email=>{
+  const t=String(email||""),tail="@"+ID_DOMAIN;
+  return ID_DOMAIN&&t.length>tail.length&&t.slice(-tail.length).toLowerCase()===tail.toLowerCase()?t.slice(0,-tail.length):t;
+};
 const VIEWS=["today","leave","team","me","m-today","m-records","m-requests","m-settings"];
 const WD=["일","월","화","수","목","금","토"];
 const KIND={full:"연차",am:"오전 반차",pm:"오후 반차"};
@@ -10,7 +21,7 @@ const STATE={working:["근무 중","ok"],done:["퇴근","ink"],notyet:["출근 �
   noout:["퇴근 미기록","bad"],noin:["출근 미기록","bad"],none:["기록 없음","bad"],na:["기록 시작 전","idle"]};
 const ERR={
   not_signed_in:"로그인이 필요해요.",no_profile:"가입을 먼저 마쳐 주세요.",inactive:"사용이 중지된 계정이에요.",
-  not_manager:"관리자만 할 수 있어요.",need_consent:"위치 정보 제공에 동의해야 앱을 쓸 수 있어요.",
+  not_manager:"관리자만 할 수 있어요.",need_consent:"위치 사용을 허용해야 앱을 쓸 수 있어요.",
   consent_not_ready:"관리자가 회사 설정을 마친 뒤에 선택할 수 있어요.",
   already_in:"오늘 출근은 이미 기록됐어요.",already_out:"오늘 퇴근은 이미 기록됐어요.",
   bad_dates:"날짜를 다시 확인해 주세요.",locked:"승인된 뒤에는 직접 고칠 수 없어요. 요청을 보내 주세요.",
@@ -89,14 +100,14 @@ function errText(e){
 }
 function authErrText(e){
   const c=(e&&e.code)||"",m=(e&&e.message)||"";
-  if(c==="invalid_credentials"||/invalid login/i.test(m)) return "이메일이나 비밀번호가 맞지 않아요.";
-  if(c==="user_already_exists"||/already registered/i.test(m)) return "이미 가입된 이메일이에요. 로그인해 주세요.";
+  if(c==="invalid_credentials"||/invalid login/i.test(m)) return "아이디나 비밀번호가 맞지 않아요.";
+  if(c==="user_already_exists"||/already registered/i.test(m)) return "이미 쓰고 있는 아이디예요. 다른 아이디로 정해 주세요.";
   if(c==="email_not_confirmed"||/not confirmed/i.test(m)) return "이메일 확인이 끝나지 않은 계정이에요. 관리자에게 알려 주세요.";
   if(c==="weak_password"||/password should/i.test(m)) return "비밀번호를 더 길게 정해 주세요. 8자 이상이어야 해요.";
   if(c==="same_password") return "지금 쓰는 비밀번호와 다른 것으로 정해 주세요.";
   /* The server only tries to send mail while "Confirm email" is still on, so both of these mean the same thing here. */
   if(c==="email_address_not_authorized"||c==="over_email_send_rate_limit"||/not authorized|email rate limit/i.test(m)) return "가입 설정이 아직 끝나지 않았어요. 관리자에게 '이메일 확인 설정이 켜져 있다'고 알려 주세요.";
-  if(c==="email_address_invalid"||c==="validation_failed"||/invalid.*email|email.*invalid/i.test(m)) return "이메일 주소를 다시 확인해 주세요.";
+  if(c==="email_address_invalid"||c==="validation_failed"||/invalid.*email|email.*invalid/i.test(m)) return "이 아이디는 쓸 수 없어요. 영문과 숫자로 다시 정해 주세요.";
   if(/rate limit|too many/i.test(m)||(e&&e.status===429)) return "요청이 많아요. 잠시 뒤 다시 시도해 주세요.";
   if(c==="signup_disabled"||/signups? not allowed/i.test(m)) return "지금은 새로 가입할 수 없게 설정돼 있어요. 관리자에게 알려 주세요.";
   if(/fetch|network|load failed/i.test(m)) return "인터넷 연결을 확인하고 다시 시도해 주세요.";
@@ -107,8 +118,8 @@ function authErrText(e){
 const S={phase:"boot",session:null,me:null,settings:{},today:null,team:[],names:{},people:{},
   rec:{},hist:{},isMgr:false,loadedFrom:null,mgrFrom:null,offline:false};
 const ui={view:"today",place:"",memo:"",busy:null,geoErr:null,justStamped:null,leaveForm:null,
-  mDay:null,mPerson:null,mMonth:null,authMode:"login",auth:{name:"",email:"",password:"",code:""},
-  authErr:"",authBusy:false,pendingJoin:null,setup:null,mset:null,pw:"",withdrawArmed:false};
+  mDay:null,mPerson:null,mMonth:null,authMode:"login",auth:{name:"",id:"",password:"",password2:"",code:""},
+  authErr:"",authBusy:false,pendingJoin:null,setup:null,mset:null,pwf:null,withdrawArmed:false};
 (function(){const v=(location.hash||"").slice(1);if(VIEWS.indexOf(v)>=0) ui.view=v;})();
 const todayKey=()=>S.today||kstDay(Date.now());
 
@@ -301,10 +312,13 @@ function routePhase(){
   if(!settingsReady()) S.phase=S.isMgr?"setup":"wait";
   else if(!hasConsent()) S.phase="consent";
   else S.phase="app";
+  if(S.phase!=="consent") gate.state="idle";
 }
 function resetState(){
   S.session=null;S.me=null;S.rec={};S.hist={};S.team=[];S.people={};S.names={};S.isMgr=false;S.mgrFrom=null;
-  ui.view="today";ui.pendingJoin=null;ui.setup=null;ui.mset=null;ui.geoErr=null;ui.busy=null;
+  ui.view="today";ui.pendingJoin=null;ui.setup=null;ui.mset=null;ui.geoErr=null;ui.busy=null;ui.pwf=null;
+  gate.state="idle";gate.code=null;gate.run++;
+  try{if(location.hash) history.replaceState(null,"",location.pathname+location.search);}catch(e){}
 }
 /* Run an action, then show the fresh state. */
 async function act(fn,done){
@@ -328,6 +342,8 @@ async function enter(){
     await doJoin(pj.code,pj.name);
     return;
   }
+  /* Location was switched off for this site since last time: the app closes again, and the record says so. */
+  if(S.phase==="app"&&(await permState())==="denied"){gate.code=1;await refuse();return;}
   renderAll();
 }
 async function doJoin(code,name){
@@ -336,35 +352,36 @@ async function doJoin(code,name){
     const r=await call("join_company",{p_code:code,p_name:name});
     ui.authBusy=false;
     if(r&&r.error==="bad_code"){S.phase="join";ui.auth.name=name;ui.authErr="초대 코드가 맞지 않아요. 관리자에게 다시 확인해 주세요.";renderAll();return;}
-    ui.auth={name:"",email:"",password:"",code:""};
+    ui.auth={name:"",id:"",password:"",password2:"",code:""};
     await refresh();renderAll();
   }catch(e){ui.authBusy=false;S.phase="join";ui.authErr=errText(e);renderAll();}
 }
 async function doLogin(){
   const a=ui.auth;
-  if(!a.email.trim()||!a.password){ui.authErr="이메일과 비밀번호를 입력해 주세요.";renderAll();return;}
+  if(!a.id.trim()||!a.password){ui.authErr="아이디와 비밀번호를 입력해 주세요.";renderAll();return;}
   ui.authBusy=true;ui.authErr="";renderAll();
-  const r=await sb.auth.signInWithPassword({email:a.email.trim(),password:a.password});
+  const r=await sb.auth.signInWithPassword({email:toEmail(a.id),password:a.password});
   ui.authBusy=false;
   if(r.error){ui.authErr=authErrText(r.error);renderAll();return;}
-  a.password="";S.session=r.data.session;
+  a.password="";a.password2="";S.session=r.data.session;
   await enter();
 }
 async function doSignup(){
-  const a=ui.auth,name=a.name.trim(),email=a.email.trim(),code=a.code.trim();
+  const a=ui.auth,name=a.name.trim(),id=a.id.trim().toLowerCase(),code=a.code.trim();
   if(!name){ui.authErr="이름을 입력해 주세요.";renderAll();return;}
-  if(!/^\S+@\S+\.\S+$/.test(email)){ui.authErr="이메일 주소를 다시 확인해 주세요.";renderAll();return;}
+  if(!ID_RE.test(id)){ui.authErr="아이디는 영문과 숫자로 4~20자로 정해 주세요.";renderAll();return;}
   if(a.password.length<8){ui.authErr="비밀번호는 8자 이상으로 정해 주세요.";renderAll();return;}
+  if(a.password!==a.password2){ui.authErr="비밀번호 두 칸이 서로 달라요. 다시 입력해 주세요.";renderAll();return;}
   if(!code){ui.authErr="회사에서 받은 초대 코드를 입력해 주세요.";renderAll();return;}
   ui.authBusy=true;ui.authErr="";renderAll();
-  const r=await sb.auth.signUp({email:email,password:a.password});
+  const r=await sb.auth.signUp({email:id+"@"+ID_DOMAIN,password:a.password});
   ui.authBusy=false;
   if(r.error){ui.authErr=authErrText(r.error);renderAll();return;}
   if(!r.data||!r.data.session){
-    ui.authErr="가입을 마치지 못했어요. 이미 가입된 이메일이면 로그인해 주세요. 처음 가입인데 이 문구가 보이면 관리자에게 '이메일 확인 설정이 켜져 있다'고 알려 주세요.";
+    ui.authErr="가입을 마치지 못했어요. 이미 있는 아이디라면 로그인해 주세요. 처음 가입인데 이 문구가 보이면 관리자에게 '이메일 확인 설정이 켜져 있다'고 알려 주세요.";
     renderAll();return;
   }
-  a.password="";S.session=r.data.session;ui.pendingJoin={code:code,name:name};
+  a.password="";a.password2="";S.session=r.data.session;ui.pendingJoin={code:code,name:name};
   await enter();
 }
 /* Sign-outs this page starts choose their own next screen; any other sign-out goes to the login form. */
@@ -386,7 +403,7 @@ function getPosition(){
   });
 }
 function geoErrText(code){
-  if(code===1) return "위치 권한이 꺼져 있어요. 휴대폰 설정에서 이 브라우저의 위치 접근을 허용한 뒤 다시 시도해 주세요.";
+  if(code===1) return "위치 권한이 꺼져 있어서 기록하지 못했어요. 브라우저의 사이트 설정에서 위치를 ‘허용’으로 바꾼 뒤 다시 시도해 주세요. 바꿔도 안 되면 화면을 새로 고쳐 주세요.";
   if(code===3) return "위치 확인이 오래 걸려요. 창가나 실외에서 다시 시도해 주세요.";
   if(code===0) return "이 브라우저는 위치 확인을 지원하지 않아요.";
   return "지금 위치를 확인할 수 없어요. 잠시 뒤 다시 시도해 주세요.";
@@ -626,7 +643,7 @@ function termsList(){
     h("li",null,"보는 사람: 관리자. 동료에게는 근무 중인지 여부만 보여요."),
     h("li",null,"보관 기간: "+(s.retention||"관리자가 아직 정하지 않았어요")),
     h("li",null,"버튼을 누를 때만 기록해요. 그 밖의 시간에는 위치를 수집하지 않아요."),
-    h("li",null,"동의는 거부할 수 있어요. 거부하면 이 앱을 쓰지 않고, 원래 방식대로 출근과 퇴근을 확인해요. 다시 로그인하면 언제든 동의할 수 있어요."));
+    h("li",null,"허용하지 않아도 돼요. 그러면 이 앱을 쓰지 않고, 원래 방식대로 출근과 퇴근을 확인해요. 나중에 언제든 다시 허용할 수 있어요."));
 }
 
 /* ---------- signed-out and first-run screens ---------- */
@@ -635,18 +652,20 @@ function viewAuth(){
   const a=ui.auth,up=ui.authMode==="signup";
   const f=h("form",{class:"fields",novalidate:true});
   if(up) f.append(field("이름",bindInput(h("input",{type:"text",id:"au-name",maxlength:"30",autocomplete:"name",value:a.name}),a,"name")));
-  f.append(field("이메일",bindInput(h("input",{type:"email",id:"au-email",autocomplete:"username",autocapitalize:"off",inputmode:"email",value:a.email}),a,"email")));
-  f.append(field(up?"비밀번호 (8자 이상)":"비밀번호",bindInput(h("input",{type:"password",id:"au-pw",autocomplete:up?"new-password":"current-password",value:a.password}),a,"password")));
+  f.append(field(up?"아이디 (영문·숫자 4~20자)":"아이디",bindInput(h("input",{type:"text",id:"au-id",maxlength:up?"20":"80",autocomplete:"username",autocapitalize:"none",autocorrect:"off",spellcheck:"false",value:a.id}),a,"id")));
+  f.append(field(up?"비밀번호 (8자 이상)":"비밀번호",bindInput(h("input",{type:"password",id:"au-pw",maxlength:"72",autocomplete:up?"new-password":"current-password",value:a.password}),a,"password")));
+  if(up) f.append(field("비밀번호 확인",bindInput(h("input",{type:"password",id:"au-pw2",maxlength:"72",autocomplete:"new-password",value:a.password2}),a,"password2")));
   if(up) f.append(field("초대 코드",bindInput(h("input",{type:"text",id:"au-code",maxlength:"20",autocomplete:"off",autocapitalize:"characters",value:a.code}),a,"code")));
   f.append(h("p",{class:"err",role:"alert"},ui.authErr));
   f.append(h("button",{class:"btn primary wide",type:"submit",disabled:ui.authBusy},ui.authBusy?"확인하는 중":(up?"가입하기":"로그인")));
   f.addEventListener("submit",e=>{e.preventDefault();if(!ui.authBusy)(up?doSignup:doLogin)();});
   return [h("div",{class:"gate"},
     h("div",null,h("p",{class:"gate-title"},up?"처음 오셨나요":"출퇴근"),
-      h("p",{class:"gate-sub"},up?"회사에서 받은 초대 코드로 가입해요.":"버튼 한 번으로 출근과 퇴근을 기록해요.")),
+      h("p",{class:"gate-sub"},up?"회사에서 받은 초대 코드로 가입해요. 아이디와 비밀번호는 직접 정해요.":"버튼 한 번으로 출근과 퇴근을 기록해요.")),
     f,
     h("button",{class:"btn-quiet center",type:"button",onclick:()=>{ui.authMode=up?"login":"signup";ui.authErr="";renderAll();}},
-      up?"이미 가입했어요. 로그인하기":"처음이에요. 초대 코드로 가입하기"))];
+      up?"이미 가입했어요. 로그인하기":"처음이에요. 초대 코드로 가입하기"),
+    h("p",{class:"ver"},"버전 "+VERSION))];
 }
 function viewJoin(){
   const a=ui.auth;
@@ -671,7 +690,7 @@ function viewSetup(){
   const f=h("form",{class:"fields",novalidate:true},
     field("회사명",bindInput(h("input",{type:"text",id:"su-company",maxlength:"60",value:d.company}),d,"company")),
     field("위치 기록 보관 기간",bindInput(h("input",{type:"text",id:"su-ret",maxlength:"100",placeholder:"예: 수집일로부터 1년",value:d.retention}),d,"retention")),
-    h("p",{class:"note"},"보관 기간은 직원 동의 화면에 그대로 표시돼요. 회사 방침에 맞게 정해 주세요."),
+    h("p",{class:"note"},"보관 기간은 직원이 처음 보는 위치 안내 화면에 그대로 표시돼요. 회사 방침에 맞게 정해 주세요."),
     err,h("button",{class:"btn primary wide",type:"submit"},"저장하고 계속"));
   f.addEventListener("submit",e=>{
     e.preventDefault();
@@ -691,7 +710,65 @@ function viewWait(){
       h("button",{class:"btn primary",type:"button",onclick:()=>act(()=>Promise.resolve())},"다시 확인"),
       h("button",{class:"btn",type:"button",onclick:doLogout},"로그아웃")))];
 }
-/* Saying no closes the app for this person: they are signed out and clock in and out the original way. */
+/* ---------- the door: the phone's own location question is the consent ---------- */
+/* A page cannot answer the phone's permission question for the person, so the app does not
+   ask a second question of its own. The notice is on screen, the phone asks, and "allow" is
+   recorded as agreeing to the notice. Only when the phone is not going to ask (it already
+   allows this site, or the notice changed after someone had agreed) is there one button instead. */
+const gate={state:"idle",code:null,run:0};
+function permState(){
+  try{
+    if(navigator.permissions&&navigator.permissions.query)
+      return navigator.permissions.query({name:"geolocation"}).then(r=>r.state,()=>"unknown");
+  }catch(e){}
+  return Promise.resolve("unknown");
+}
+/* Ask the phone. A fix that fails for another reason still means the person allowed it. */
+function askPhone(){
+  return new Promise(res=>{
+    if(!navigator.geolocation){res("unsupported");return;}
+    navigator.geolocation.getCurrentPosition(()=>res("granted"),e=>res(e&&e.code===1?"denied":"granted"),
+      {enableHighAccuracy:false,timeout:10000,maximumAge:600000});
+  });
+}
+async function agree(){
+  gate.state="saving";renderAll();
+  try{
+    await call("consent",{p_agree:true});
+    gate.state="idle";
+    await refresh();renderAll();
+    if(S.phase==="app") toast("위치 사용을 허용했어요. 출근·퇴근할 때 위치가 함께 기록돼요.");
+  }catch(e){gate.state="confirm";renderAll();toast(errText(e));}
+}
+/* Not allowed: the app is closed for this person, and the record says so (once, not at every visit). */
+async function refuse(){
+  const me=S.me||{},known=!me.consent_at&&me.consent_version===S.settings.consent_version;
+  if(!known){try{await call("consent",{p_agree:false});await refresh();}catch(e){}}
+  if(S.phase==="consent"||S.phase==="app"){S.phase="consent";gate.state="blocked";}
+  renderAll();
+}
+async function runGate(byTap){
+  if(S.phase!=="consent") return;
+  const my=++gate.run,me=S.me||{};
+  const changed=!!me.consent_at&&me.consent_version!==S.settings.consent_version;
+  if(!byTap){
+    const ps=changed?"granted":await permState();
+    if(my!==gate.run||S.phase!=="consent") return;
+    if(ps==="granted"){gate.state="confirm";renderAll();return;}
+  }
+  gate.state="asking";renderAll();
+  const r=await askPhone();
+  if(my!==gate.run||S.phase!=="consent") return;
+  if(r==="granted"){await agree();return;}
+  gate.code=r==="unsupported"?0:1;
+  await refuse();
+}
+function startGate(){
+  if(S.phase!=="consent"||gate.state!=="idle") return;
+  gate.state="checking";
+  runGate(false);
+}
+/* Withdrawing later: signed out, and clocking in and out goes back to the original way. */
 async function declineAndLeave(){
   try{await call("consent",{p_agree:false});}catch(e){}
   ownSignOut=true;
@@ -699,31 +776,44 @@ async function declineAndLeave(){
   resetState();S.phase="declined";ui.authMode="login";ui.authErr="";
   closeSheet();renderAll();
 }
-/* After agreeing, let the phone ask for its own location permission now, not at the first clock-in. */
-function askPhonePermission(){
-  if(!navigator.geolocation) return;
-  navigator.geolocation.getCurrentPosition(()=>{},e=>{
-    if(e&&e.code===1) toast("휴대폰의 위치 권한이 꺼져 있어요. 브라우저 설정에서 위치 접근을 허용해 주세요.");
-  },{enableHighAccuracy:false,timeout:10000,maximumAge:600000});
-}
 function viewConsent(){
+  if(gate.state==="blocked") return viewBlocked();
+  const me=S.me||{},changed=!!me.consent_at&&me.consent_version!==S.settings.consent_version;
+  const kids=[h("div",null,h("p",{class:"gate-title"},changed?"안내가 바뀌었어요":"위치 사용 안내"),
+    h("p",{class:"gate-sub"},"이 앱은 출근·퇴근 버튼을 누르는 순간의 위치를 함께 기록해요."))];
+  if(gate.state==="confirm"){
+    kids.push(h("div",{class:"box"},termsList()),
+      h("div",{class:"fields"},
+        h("button",{class:"btn primary wide",type:"button",onclick:agree},changed?"확인하고 계속하기":"동의하고 시작하기"),
+        h("button",{class:"btn wide",type:"button",onclick:declineAndLeave},"동의하지 않고 나가기")),
+      h("p",{class:"note"},"동의하지 않으면 앱이 닫히고, 출근과 퇴근은 원래 방식대로 해요."));
+  } else if(gate.state==="asking"){
+    kids.push(h("p",{class:"ask",role:"status"},"휴대폰이 위치 사용을 묻고 있어요. ‘허용’을 누르면 아래 안내에 동의한 것으로 기록하고 바로 시작해요. 허용하지 않으면 앱이 닫혀요."),
+      h("div",{class:"box"},termsList()),
+      h("button",{class:"btn-quiet center",type:"button",onclick:()=>runGate(true)},"묻는 창이 보이지 않으면 여기를 눌러 주세요"));
+  } else {
+    kids.push(h("p",{class:"ask",role:"status"},gate.state==="saving"?"시작하는 중이에요.":"확인하는 중이에요."),
+      h("div",{class:"box"},termsList()));
+  }
+  return [h("div",{class:"gate"},kids)];
+}
+function viewBlocked(){
   return [h("div",{class:"gate"},
-    h("div",null,h("p",{class:"gate-title"},"위치 정보 제공 동의"),
-      h("p",{class:"gate-sub"},"이 앱은 출근·퇴근 버튼을 누르는 순간의 위치를 함께 기록해요. 동의해야 앱을 쓸 수 있어요.")),
-    h("div",{class:"box"},termsList()),
-    h("div",{class:"fields"},
-      h("button",{class:"btn primary wide",type:"button",onclick:async()=>{
-        await act(()=>call("consent",{p_agree:true}),"동의했어요. 이제 위치와 함께 기록돼요.");
-        if(S.phase==="app") askPhonePermission();
-      }},"동의하고 시작하기"),
-      h("button",{class:"btn wide",type:"button",onclick:declineAndLeave},"동의하지 않고 나가기")),
-    h("p",{class:"note"},"동의하지 않으면 앱이 닫히고, 출근과 퇴근은 원래 방식대로 해요."))];
+    h("div",null,h("p",{class:"gate-title"},"앱을 닫았어요"),
+      h("p",{class:"gate-sub"},gate.code===0?"이 브라우저는 위치 확인을 지원하지 않아서 앱을 쓸 수 없어요. 아이폰은 Safari, 안드로이드는 Chrome에서 열어 주세요."
+        :"위치 사용을 허용하지 않아서 이 앱을 쓰지 않아요. 출근과 퇴근은 원래 방식대로 해 주세요.")),
+    h("div",{class:"box"},
+      h("p",null,"생각이 바뀌면 아래 ‘다시 시도’를 눌러 주세요. 휴대폰이 다시 물으면 ‘허용’을 누르면 돼요."),
+      h("p",{class:"sub"},"묻는 창이 뜨지 않으면 브라우저가 이 사이트의 위치를 막아 둔 거예요. 주소창 옆의 사이트 설정에서 위치를 ‘허용’으로 바꾼 뒤 다시 눌러 주세요. 카카오톡 같은 다른 앱 안에서 열었다면 Safari나 Chrome에서 열어 주세요.")),
+    h("div",{class:"btn-row"},
+      h("button",{class:"btn primary",type:"button",onclick:()=>runGate(true)},"다시 시도"),
+      h("button",{class:"btn",type:"button",onclick:doLogout},"로그아웃")))];
 }
 function viewDeclined(){
   return [h("div",{class:"gate"},
     h("div",null,h("p",{class:"gate-title"},"앱을 닫았어요"),
       h("p",{class:"gate-sub"},"위치 정보 제공에 동의하지 않아서 이 앱을 쓰지 않아요. 출근과 퇴근은 원래 방식대로 해 주세요.")),
-    h("p",{class:"note"},"생각이 바뀌면 다시 로그인해서 동의할 수 있어요. 이 화면은 닫아도 돼요."),
+    h("p",{class:"note"},"생각이 바뀌면 다시 로그인하면 돼요. 이 화면은 닫아도 돼요."),
     h("div",{class:"btn-row"},h("button",{class:"btn",type:"button",onclick:()=>{S.phase="auth";renderAll();}},"로그인 화면으로")))];
 }
 function viewMessage(title,sub,retry){
@@ -763,7 +853,8 @@ function actionArea(r,carry){
     box.append(h("div",{class:"alert"},h("p",null,geoErrText(ui.geoErr.code)),
       h("div",{class:"btn-row"},
         h("button",{class:"btn small primary",type:"button",onclick:()=>doClock(which)},"다시 시도"),
-        h("button",{class:"btn small",type:"button",onclick:()=>doClock(which,true)},"위치 없이 기록"))));
+        /* Only a failed fix may be recorded without a place. A switched-off permission may not. */
+        ui.geoErr.code===2||ui.geoErr.code===3?h("button",{class:"btn small",type:"button",onclick:()=>doClock(which,true)},"위치 없이 기록"):null)));
   }
   const label=ui.busy==="geo"?"위치 확인 중":ui.busy==="save"?"기록하는 중":(working?"퇴근할게요":"출근할게요");
   box.append(h("button",{class:"stampbtn"+(ui.busy?" small-text":""),type:"button",id:"stamp",disabled:!!ui.busy,onclick:()=>doClock(which)},label));
@@ -878,9 +969,11 @@ function viewTeam(){
 /* ---------- view: employee, me ---------- */
 function viewMe(){
   const out=banners(),email=(S.session&&S.session.user&&S.session.user.email)||"";
+  if(!ui.pwf) ui.pwf={cur:"",next:"",next2:"",err:"",busy:false};
+  const pf=ui.pwf;
   const nameIn=h("input",{type:"text",id:"me-name",maxlength:"30",value:S.me.name});
   out.push(h("section",{class:"sec"},h("h2",null,"내 정보"),
-    h("dl",{class:"kv"},h("dt",null,"이메일"),h("dd",null,email),h("dt",null,"역할"),h("dd",null,S.isMgr?"관리자":"직원")),
+    h("dl",{class:"kv"},h("dt",null,"아이디"),h("dd",null,idOf(email)),h("dt",null,"역할"),h("dd",null,S.isMgr?"관리자":"직원")),
     field("이름",nameIn),
     h("div",{class:"btn-row"},h("button",{class:"btn small",type:"button",onclick:()=>{
       const v=nameIn.value.trim();
@@ -899,18 +992,38 @@ function viewMe(){
       }
       ui.withdrawArmed=false;declineAndLeave();
     }},ui.withdrawArmed?"한 번 더 누르면 철회하고 앱을 닫아요":"동의 철회"))));
-  const pw=h("input",{type:"password",id:"me-pw",autocomplete:"new-password",placeholder:"새 비밀번호 (8자 이상)"});
-  out.push(h("section",{class:"sec"},h("h2",null,"비밀번호 변경"),field("새 비밀번호",pw),
-    h("div",{class:"btn-row"},h("button",{class:"btn small",type:"button",onclick:async()=>{
-      if(pw.value.length<8){toast("비밀번호는 8자 이상으로 정해 주세요.");return;}
-      const r=await sb.auth.updateUser({password:pw.value});
-      if(r.error){toast(authErrText(r.error));return;}
-      pw.value="";toast("비밀번호를 바꿨어요.");
-    }},"비밀번호 바꾸기"))));
+  const pwForm=h("form",{class:"fields",novalidate:true},
+    field("현재 비밀번호",bindInput(h("input",{type:"password",id:"pw-cur",maxlength:"72",autocomplete:"current-password",value:pf.cur}),pf,"cur")),
+    field("새 비밀번호 (8자 이상)",bindInput(h("input",{type:"password",id:"pw-new",maxlength:"72",autocomplete:"new-password",value:pf.next}),pf,"next")),
+    field("새 비밀번호 확인",bindInput(h("input",{type:"password",id:"pw-new2",maxlength:"72",autocomplete:"new-password",value:pf.next2}),pf,"next2")),
+    h("p",{class:"err",role:"alert"},pf.err),
+    h("div",{class:"btn-row"},h("button",{class:"btn small",type:"submit",disabled:pf.busy},pf.busy?"바꾸는 중":"비밀번호 바꾸기")));
+  pwForm.addEventListener("submit",e=>{e.preventDefault();if(!pf.busy) changePassword();});
+  out.push(h("section",{class:"sec"},h("h2",null,"비밀번호 변경"),pwForm));
   out.push(h("section",{class:"sec"},h("h2",null,"홈 화면에 추가"),
     h("p",{class:"sub"},"아이폰은 Safari의 공유 버튼에서, 안드로이드는 Chrome 메뉴에서 ‘홈 화면에 추가’를 누르면 앱처럼 열 수 있어요."),
-    h("div",{class:"btn-row"},h("button",{class:"btn",type:"button",onclick:doLogout},"로그아웃"))));
+    h("div",{class:"btn-row"},h("button",{class:"btn",type:"button",onclick:doLogout},"로그아웃")),
+    h("p",{class:"ver"},"버전 "+VERSION)));
   return out;
+}
+/* The current password is checked by signing in with it; only then is the new one set. */
+async function changePassword(){
+  const f=ui.pwf,email=S.session&&S.session.user&&S.session.user.email;
+  const fail=m=>{f.err=m;f.busy=false;renderAll();};
+  if(!f.cur){fail("현재 비밀번호를 입력해 주세요.");return;}
+  if(f.next.length<8){fail("새 비밀번호는 8자 이상으로 정해 주세요.");return;}
+  if(f.next!==f.next2){fail("새 비밀번호 두 칸이 서로 달라요. 다시 입력해 주세요.");return;}
+  if(f.next===f.cur){fail("지금 쓰는 비밀번호와 다른 것으로 정해 주세요.");return;}
+  f.busy=true;f.err="";renderAll();
+  const a=await sb.auth.signInWithPassword({email:email,password:f.cur});
+  if(a.error){
+    const wrong=a.error.code==="invalid_credentials"||/invalid login/i.test(a.error.message||"");
+    fail(wrong?"현재 비밀번호가 맞지 않아요.":authErrText(a.error));return;
+  }
+  S.session=a.data.session;
+  const r=await sb.auth.updateUser({password:f.next});
+  if(r.error){fail(authErrText(r.error));return;}
+  ui.pwf=null;renderAll();toast("비밀번호를 바꿨어요.");
 }
 
 /* ---------- view: manager, daily status ---------- */
@@ -1063,7 +1176,7 @@ function viewMSettings(){
   if(!ui.mset) ui.mset={company:s.company_name||"",retention:s.retention||"",code:s.invite_code||"",radius:String(s.office_radius||200)};
   const d=ui.mset;
   const url=location.origin+location.pathname;
-  const invite="출퇴근 앱 주소: "+url+"\n초대 코드: "+s.invite_code+"\n처음에는 ‘초대 코드로 가입하기’를 눌러 주세요.";
+  const invite="출퇴근 앱 주소: "+url+"\n초대 코드: "+s.invite_code+"\n아이폰은 Safari, 안드로이드는 Chrome에서 열고, 처음에는 ‘초대 코드로 가입하기’를 눌러 주세요. 아이디와 비밀번호는 직접 정해요.";
   out.push(h("section",{class:"sec"},h("h2",null,"직원 초대"),
     h("p",{class:"sub"},"직원에게 앱 주소와 초대 코드를 알려 주세요. 코드를 아는 사람만 가입할 수 있어요."),
     h("p",{class:"code"},s.invite_code),
@@ -1079,7 +1192,7 @@ function viewMSettings(){
       field("위치 기록 보관 기간",bindInput(h("input",{type:"text",id:"ms-ret",maxlength:"100",placeholder:"예: 수집일로부터 1년",value:d.retention}),d,"retention")),
       field("초대 코드 (6~20자)",bindInput(h("input",{type:"text",id:"ms-code",maxlength:"20",autocapitalize:"characters",autocomplete:"off",value:d.code}),d,"code")),
       field("본사로 보는 반경 (m)",bindInput(h("input",{type:"number",id:"ms-radius",min:"30",max:"5000",inputmode:"numeric",value:d.radius}),d,"radius"))),
-    h("p",{class:"note"},"보관 기간을 바꾸면 동의 내용이 달라지므로 모든 직원에게 다시 물어봐요."),
+    h("p",{class:"note"},"보관 기간을 바꾸면 안내 내용이 달라지므로 모든 직원에게 다시 확인받아요."),
     err,
     h("div",{class:"btn-row"},h("button",{class:"btn primary",type:"button",onclick:()=>{
       const radius=parseInt(d.radius,10);
@@ -1089,7 +1202,7 @@ function viewMSettings(){
       act(async()=>{
         await call("mgr_settings",{p_company:d.company,p_code:d.code,p_retention:d.retention,p_radius:radius});
         ui.mset=null;
-      },changed?"저장했어요. 보관 기간이 바뀌어 모두에게 다시 동의를 물어봐요.":"설정을 저장했어요.");
+      },changed?"저장했어요. 보관 기간이 바뀌어 모두에게 다시 확인받아요.":"설정을 저장했어요.");
     }},"설정 저장"))));
 
   const office=s.office_lat!=null;
@@ -1113,7 +1226,7 @@ function viewMSettings(){
     const answered=p.consent_version===s.consent_version;
     const row=h("div",{class:"row"},
       h("div",{class:"row-head"},nameTag(id),p.role==="manager"?chip("관리자","ink"):chip("직원","idle")),
-      h("p",{class:"sub"},(p.email||"")+", 위치 정보 제공 "+(agreed?"동의":answered?"미동의 (앱 미사용)":"아직 선택 안 함")));
+      h("p",{class:"sub"},"아이디 "+idOf(p.email)+", 위치 정보 제공 "+(agreed?"동의":answered?"미동의 (앱 미사용)":"아직 선택 안 함")));
     row.append(h("div",{class:"btn-row"},
       h("button",{class:"btn small",type:"button",onclick:()=>act(()=>call("mgr_member",{p_user:id,p_role:p.role==="manager"?"staff":"manager",p_active:p.active}),p.role==="manager"?"직원으로 바꿨어요.":"관리자로 지정했어요.")},p.role==="manager"?"직원으로 변경":"관리자로 지정"),
       id!==me?h("button",{class:"btn small",type:"button",onclick:()=>act(()=>call("mgr_member",{p_user:id,p_role:p.role,p_active:!p.active}),p.active?"사용을 중지했어요. 이 계정은 더 이상 들어올 수 없어요.":"다시 쓸 수 있게 했어요.")},p.active?"사용 중지":"다시 사용"):null,
@@ -1192,6 +1305,7 @@ function renderAll(){
   }
   viewEl.replaceChildren.apply(viewEl,nodes.filter(Boolean));
   ui.justStamped=null;
+  startGate();
 }
 /* Passive updates (the clock, background refresh) wait while someone is typing. */
 let rafOn=false,deferred=false;
