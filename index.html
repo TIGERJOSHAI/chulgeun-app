@@ -182,6 +182,22 @@ dl{margin:0}
 .gate-sub{color:var(--ink-soft)}
 .ask{border:1px solid var(--stamp);border-radius:6px;padding:10px 12px;font-size:15px}
 .ver{font-size:12.5px;color:var(--ink-soft);text-align:center}
+.cal{width:100%;border-collapse:collapse;table-layout:fixed}
+.cal th{font-size:12.5px;font-weight:500;color:var(--ink-soft);padding:4px 0;text-align:center}
+.cal td{border-top:1px solid var(--rule);vertical-align:top;height:60px;padding:0}
+.cal th:first-child,.cal td:first-child .cal-num{color:var(--bad)}
+.cal-day{display:flex;flex-direction:column;align-items:stretch;gap:2px;width:100%;min-height:60px;padding:3px 2px;border:0;background:none;color:inherit;font:inherit;text-align:left}
+button.cal-day{cursor:pointer}
+.cal-num{font-size:12.5px;line-height:18px;padding:0 4px;align-self:flex-start}
+.cal td.cal-today .cal-num{background:var(--stamp-fill);color:var(--on-stamp);border-radius:9px}
+.cal-name{font-size:11.5px;line-height:15px;white-space:nowrap;overflow:hidden;text-overflow:clip;padding:0 3px;border-radius:3px;background:var(--rule)}
+.cal-name.mine{background:var(--stamp-fill);color:var(--on-stamp)}
+.cal-name.wait{background:none;box-shadow:inset 0 0 0 1px var(--wait);color:var(--wait)}
+.cal-more{font-size:11px;line-height:13px;color:var(--ink-soft);padding:0 3px}
+.cal-nav{display:flex;align-items:center;gap:6px}
+.cal-ym{font-family:var(--font-display);font-size:17px;min-width:6.2em;text-align:center}
+details>summary{cursor:pointer;color:var(--ink-soft);font-size:14.5px;padding:4px 0}
+details[open]>summary{margin-bottom:6px}
 
 .overlay{position:absolute;inset:0;background:rgba(8,14,18,.5);display:flex;align-items:flex-end;justify-content:center;z-index:20}
 .sheet{background:var(--card);width:100%;max-height:90%;overflow-y:auto;border-radius:14px 14px 0 0;padding:16px 16px 22px;padding-bottom:max(22px,env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:14px;outline:none}
@@ -218,7 +234,7 @@ dl{margin:0}
   <div id="toast" role="status" aria-live="polite"></div>
 </div>
 <script src="vendor/supabase.js"></script>
-<script src="config.js?v=2026120102"></script>
-<script src="app.js?v=2026120102"></script>
+<script src="config.js?v=2026120201"></script>
+<script src="app.js?v=2026120201"></script>
 </body>
 </html>

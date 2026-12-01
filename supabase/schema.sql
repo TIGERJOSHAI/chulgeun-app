@@ -643,6 +643,28 @@ end $$;
 
 -- ---------------------------------------------------------------- who may call what
 
+-- ---------------------------------------------------------------- leave calendar
+
+-- Who is off on which days, in a window of at most two months. Everyone sees approved leave:
+-- whose it is, which days, whole or half day, and nothing else. A manager also sees requests
+-- that are still waiting; an employee sees only their own waiting requests.
+create or replace function public.leave_calendar(p_from date, p_to date) returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare me public.profiles; t date;
+begin
+  me := public._me();
+  if p_from is null or p_to is null or p_to < p_from then raise exception 'bad_dates'; end if;
+  t := least(p_to, p_from + 62);
+  return coalesce((
+    select jsonb_agg(jsonb_build_object('id', l.id, 'user_id', l.user_id, 'name', p.name, 'kind', l.kind,
+                                        'from_day', l.from_day, 'to_day', l.to_day, 'status', l.status)
+                     order by l.from_day, p.name, l.id)
+    from public.leaves l join public.profiles p on p.id = l.user_id
+    where p.active and l.from_day <= t and l.to_day >= p_from
+      and (l.status = 'approved' or (l.status = 'pending' and (me.role = 'manager' or l.user_id = me.id)))
+  ), '[]'::jsonb);
+end $$;
+
 revoke all on all functions in schema public from public, anon, authenticated;
 
 grant execute on function
@@ -655,6 +677,7 @@ grant execute on function
   public.leave_withdraw(uuid),
   public.leave_ask(uuid, text, text, date, date, text),
   public.leave_ask_withdraw(uuid),
+  public.leave_calendar(date, date),
   public.fix_request(date, text, time, text, text),
   public.mark_seen(),
   public.set_name(text),
