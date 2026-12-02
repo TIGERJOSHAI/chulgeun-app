@@ -3,7 +3,7 @@
 
 /* ---------- constants ---------- */
 const CFG=window.APP_CONFIG||{};
-const VERSION="2026.12.02-3";
+const VERSION="2026.12.02-4";
 /* People sign in with an id. The auth server wants an email-shaped name, so an id is kept
    as id@ID_DOMAIN; no mail is ever sent there. Accounts made earlier with a real email
    keep working: anything typed with an @ is used as it is. */
@@ -256,12 +256,61 @@ function placeText(e){
   else base="위치 기록됨";
   return e.place?base+", "+e.place:base;
 }
-/* Naver Map, on a phone or a PC. The pin is named for the record, not the person: the map
-   service needs the place, not whose it is. */
-const mapUrl=(lat,lng,title)=>"https://map.naver.com/?lng="+lng+"&lat="+lat+"&title="+encodeURIComponent(title);
+/* The map button. On a phone it opens the Naver Map app itself, the way Naver documents it for
+   a web page: nmap://place on an iPhone, the same request as an intent on Android. A PC has no
+   app, and the app link only takes places in and around Korea, so those get the Naver Map
+   site. The pin is named for the record, not the person: the map service needs the place,
+   not whose it is. */
+const UA=navigator.userAgent||"";
+const ON_ANDROID=/Android/i.test(UA);
+const ON_IOS=/iPhone|iPad|iPod/i.test(UA)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
+const mapWeb=(lat,lng,title)=>"https://map.naver.com/?lng="+lng+"&lat="+lat+"&title="+encodeURIComponent(title);
+function mapTarget(lat,lng,title){
+  const web=mapWeb(lat,lng,title);
+  const reach=lat>=31.43&&lat<=44.35&&lng>=122.37&&lng<=132;
+  if(!reach||!(ON_ANDROID||ON_IOS)) return {href:web,web:web,app:false};
+  const q="place?lat="+lat+"&lng="+lng+"&name="+encodeURIComponent(title)
+    +"&appname="+encodeURIComponent(location.origin+location.pathname);
+  if(ON_IOS) return {href:"nmap://"+q,web:web,app:true,watch:true};
+  /* Android answers for itself: the app if it is there, otherwise the address given as the fallback. */
+  return {href:"intent://"+q+"#Intent;scheme=nmap;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;"
+    +"package=com.nhn.android.nmap;S.browser_fallback_url="+encodeURIComponent(web)+";end",web:web,app:true};
+}
+function mapA(lat,lng,title,text,cls){
+  const t=mapTarget(lat,lng,title),a={href:t.href};
+  if(cls) a.class=cls;
+  if(!t.app){a.target="_blank";a.rel="noopener";}
+  if(t.watch) a.onclick=()=>watchApp(t.web);
+  return h("a",a,text);
+}
+/* An iPhone gives a web page no way to ask whether an app is installed. If the page is still in
+   front a moment after the tap, the app did not take over: offer the Naver Map site rather
+   than leave a dead end. A timer that fires late means the page was put to sleep, which is
+   what happens when the app opens. */
+const APP_WAIT=2000,OFFER_FOR=9000;
+let appWatch=null;
+function watchApp(web){
+  if(appWatch) appWatch();
+  const t0=Date.now();
+  let offer=null,t2=null;
+  const end=()=>{
+    clearTimeout(t1);clearTimeout(t2);
+    document.removeEventListener("visibilitychange",vis);window.removeEventListener("pagehide",end);
+    if(offer&&toastEl.firstChild===offer) toastClear();
+    appWatch=null;
+  };
+  const vis=()=>{if(document.hidden) end();};
+  const t1=setTimeout(()=>{
+    if(document.hidden||Date.now()-t0>APP_WAIT+700) return end();
+    offer=toast("네이버 지도 앱이 열리지 않았어요.",{href:web,text:"웹으로 보기"},OFFER_FOR);
+    t2=setTimeout(end,OFFER_FOR);
+  },APP_WAIT);
+  document.addEventListener("visibilitychange",vis);window.addEventListener("pagehide",end);
+  appWatch=end;
+}
 function mapLink(e,label){
   if(!e||e.lat==null||e.lng==null) return null;
-  return h("a",{href:mapUrl(e.lat,e.lng,label),target:"_blank",rel:"noopener"},"지도");
+  return mapA(e.lat,e.lng,label,"지도");
 }
 function pendingItems(){
   const L=[],R=[],C=[];
@@ -449,10 +498,13 @@ async function doClock(which,noGps){
 
 /* ---------- sheets and toast ---------- */
 let toastTimer=null;
-function toast(msg){
-  toastEl.replaceChildren(h("div",{class:"t"},msg));
+function toastClear(){clearTimeout(toastTimer);toastEl.replaceChildren();}
+function toast(msg,link,ms){
+  toastEl.replaceChildren(h("div",{class:link?"t act":"t"},h("span",null,msg),
+    link?h("a",{href:link.href,target:"_blank",rel:"noopener",onclick:()=>setTimeout(toastClear,0)},link.text):null));
   clearTimeout(toastTimer);
-  toastTimer=setTimeout(()=>toastEl.replaceChildren(),3800);
+  toastTimer=setTimeout(()=>toastEl.replaceChildren(),ms||3800);
+  return toastEl.firstChild;
 }
 function closeSheet(){sheetRoot.replaceChildren();}
 function sheetOpen(){return !!sheetRoot.firstChild;}
@@ -1402,7 +1454,7 @@ function viewMSettings(){
         ui.busy=null;
         act(()=>call("mgr_office",{p_lat:pos.lat,p_lng:pos.lng}),"본사로 등록했어요. 오차 약 "+fmtDist(pos.acc));
       }},ui.busy==="office"?"위치 확인 중":"지금 있는 곳을 본사로 등록"),
-      office?h("a",{class:"btn small",href:mapUrl(s.office_lat,s.office_lng,"본사"),target:"_blank",rel:"noopener"},"지도에서 보기"):null,
+      office?mapA(s.office_lat,s.office_lng,"본사","지도에서 보기","btn small"):null,
       office?h("button",{class:"btn small",type:"button",onclick:()=>act(()=>call("mgr_office",{p_lat:null,p_lng:null}),"본사 위치를 지웠어요.")},"지우기"):null)));
 
   const ids=mgrIds(true),me=S.me.id;

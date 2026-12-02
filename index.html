@@ -213,6 +213,8 @@ details[open]>summary{margin-bottom:6px}
 .sheet-body{display:flex;flex-direction:column;gap:12px}
 #toast{position:absolute;left:16px;right:16px;bottom:calc(64px + env(safe-area-inset-bottom));display:flex;justify-content:center;pointer-events:none;z-index:30}
 #toast .t{background:var(--ink);color:var(--paper);padding:10px 14px;border-radius:8px;font-size:15px;max-width:100%}
+#toast .t.act{pointer-events:auto;display:flex;align-items:center;gap:14px}
+#toast .t.act a{color:inherit;font-weight:700;white-space:nowrap;text-underline-offset:3px;padding:6px 0}
 
 @media (max-width:380px){
   .clock{font-size:40px}
@@ -241,7 +243,7 @@ details[open]>summary{margin-bottom:6px}
   <div id="toast" role="status" aria-live="polite"></div>
 </div>
 <script src="vendor/supabase.js"></script>
-<script src="config.js?v=2026120203"></script>
-<script src="app.js?v=2026120203"></script>
+<script src="config.js?v=2026120204"></script>
+<script src="app.js?v=2026120204"></script>
 </body>
 </html>
