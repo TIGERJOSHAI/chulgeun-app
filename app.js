@@ -3,7 +3,7 @@
 
 /* ---------- constants ---------- */
 const CFG=window.APP_CONFIG||{};
-const VERSION="2026.12.02-6";
+const VERSION="2026.12.02-7";
 /* People sign in with an id. The auth server wants an email-shaped name, so an id is kept
    as id@ID_DOMAIN; no mail is ever sent there. Accounts made earlier with a real email
    keep working: anything typed with an @ is used as it is. */
@@ -45,6 +45,9 @@ const fmtTime=ms=>{const p=kparts(ms);return p.hour+":"+p.minute;};
 const fmtStamp=ms=>{const p=kparts(ms);return Number(p.month)+"."+p.day+" "+p.hour+":"+p.minute;};
 const kstDay=ms=>{const p=kparts(ms);return p.year+"-"+p.month+"-"+p.day;};
 const nowHM=()=>fmtTime(Date.now());
+/* A shift may run past midnight, so in the small hours an open record from yesterday is still
+   that shift. From five in the morning on it is taken for a clock-out that was forgotten. */
+const smallHours=()=>+nowHM().slice(0,2)<5;
 
 /* ---------- small helpers ---------- */
 const pad=n=>String(n).padStart(2,"0");
@@ -194,6 +197,12 @@ function fixesOf(id){
       decidedAt:x.decided_at?Date.parse(x.decided_at):null,decidedBy:x.decided_by};
   });
 }
+function pendingOut(id,k){return fixesOf(id).some(c=>c.day===k&&c.which==="out"&&c.status==="pending");}
+/* Yesterday's record, if it is still open and young enough that the server would take a clock-out now as its end. */
+function openYesterday(id){
+  const y=addDays(todayKey(),-1),ry=dayRec(id,y);
+  return ry&&ry.in&&!ry.out&&Date.now()-ry.in.t<20*3600*1000?y:null;
+}
 function leaveOn(id,k){return leavesOf(id).find(l=>l.status==="approved"&&l.from<=k&&k<=l.to)||null;}
 function daysWithData(id){
   const m=(S.rec[id]&&S.rec[id].days)||{};
@@ -211,7 +220,7 @@ function dayState(id,k){
   if(r&&r.in){
     if(k===today) return "working";
     /* still inside a shift that started yesterday */
-    if(k===addDays(today,-1)&&Date.now()-r.in.t<20*3600*1000) return "working";
+    if(smallHours()&&openYesterday(id)===k&&!pendingOut(id,k)) return "working";
     return "noout";
   }
   if(r&&r.out) return "noin";
@@ -887,9 +896,17 @@ function viewMessage(title,sub,retry){
 
 /* ---------- view: employee, today ---------- */
 function openShift(){
-  /* a shift that started yesterday and is still open */
-  const me=S.me.id,t=todayKey(),y=addDays(t,-1),ry=dayRec(me,y),rt=dayRec(me,t);
-  return (!rt&&ry&&ry.in&&!ry.out&&Date.now()-ry.in.t<20*3600*1000)?y:null;
+  /* a shift that started yesterday and is still going: the clock-out button belongs to it */
+  const me=S.me.id,y=openYesterday(me);
+  return (y&&!dayRec(me,todayKey())&&smallHours()&&!pendingOut(me,y))?y:null;
+}
+function geoAlert(which){
+  if(!ui.geoErr||ui.geoErr.which!==which) return null;
+  return h("div",{class:"alert"},h("p",null,geoErrText(ui.geoErr.code)),
+    h("div",{class:"btn-row"},
+      h("button",{class:"btn small primary",type:"button",onclick:()=>doClock(which)},"다시 시도"),
+      /* Only a failed fix may be recorded without a place. A switched-off permission may not. */
+      ui.geoErr.code===2||ui.geoErr.code===3?h("button",{class:"btn small",type:"button",onclick:()=>doClock(which,true)},"위치 없이 기록"):null));
 }
 function actionArea(r,carry){
   const box=h("section",{class:"action","aria-label":"출퇴근 기록"});
@@ -912,13 +929,7 @@ function actionArea(r,carry){
     }
     box.append(fields);
   }
-  if(ui.geoErr&&ui.geoErr.which===which){
-    box.append(h("div",{class:"alert"},h("p",null,geoErrText(ui.geoErr.code)),
-      h("div",{class:"btn-row"},
-        h("button",{class:"btn small primary",type:"button",onclick:()=>doClock(which)},"다시 시도"),
-        /* Only a failed fix may be recorded without a place. A switched-off permission may not. */
-        ui.geoErr.code===2||ui.geoErr.code===3?h("button",{class:"btn small",type:"button",onclick:()=>doClock(which,true)},"위치 없이 기록"):null)));
-  }
+  put(box,geoAlert(which));
   const label=ui.busy==="geo"?"위치 확인 중":ui.busy==="save"?"기록하는 중":ui.cool&&working?"출근했어요":(working?"퇴근할게요":"출근할게요");
   box.append(h("button",{class:"stampbtn"+(ui.busy?" small-text":""),type:"button",id:"stamp",disabled:!!ui.busy||!!(ui.cool&&working),onclick:()=>doClock(which)},label));
   if(!ui.busy){
@@ -927,7 +938,8 @@ function actionArea(r,carry){
       ui.noteOpen=true;renderAll();
       const el=document.getElementById("place");if(el) el.focus();
     }},working?"장소·메모 추가":"장소 추가"));
-    if(!working) more.push(h("button",{class:"btn-quiet",type:"button",onclick:()=>doClock("out")},"출근 없이 퇴근만 기록"));
+    /* Not while yesterday's record is open: the server would take this clock-out as yesterday's. */
+    if(!working&&!openYesterday(S.me.id)) more.push(h("button",{class:"btn-quiet",type:"button",onclick:()=>doClock("out")},"출근 없이 퇴근만 기록"));
     if(more.length) box.append(h("div",{class:"quiet-row"},more));
   }
   return box;
@@ -945,6 +957,8 @@ function missedOut(){
 /* The time is all that is asked for; it goes to a manager as an ordinary correction request. */
 function missedCard(k){
   const me=S.me.id,r=dayRec(me,k),inAt=fmtTime(r.in.t);
+  /* Someone who worked through the night and is leaving only now can say so, while the server still counts it as that shift. */
+  const closeNow=openYesterday(me)===k&&!dayRec(me,todayKey());
   const tm=h("input",{type:"time",id:"miss-time",value:ui.missTime||""});
   tm.addEventListener("input",()=>{ui.missTime=tm.value;});
   const err=h("p",{class:"err",role:"alert"});
@@ -959,7 +973,9 @@ function missedCard(k){
         ui.missTime="";
         act(()=>call("fix_request",{p_day:k,p_which:"out",p_time:v,p_place:"",p_reason:"퇴근 누락"}),"퇴근 시각을 보냈어요.");
       }},"보내기")),
-    err);
+    err,
+    closeNow?geoAlert("out"):null,
+    closeNow&&!ui.busy?h("button",{class:"btn-quiet",type:"button",onclick:()=>doClock("out")},"지금 퇴근으로 기록"):null);
 }
 function myRecentDays(id,n){
   const first=firstDay(id),out=[];
