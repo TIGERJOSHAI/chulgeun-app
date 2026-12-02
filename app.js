@@ -3,7 +3,7 @@
 
 /* ---------- constants ---------- */
 const CFG=window.APP_CONFIG||{};
-const VERSION="2026.12.02-4";
+const VERSION="2026.12.02-5";
 /* People sign in with an id. The auth server wants an email-shaped name, so an id is kept
    as id@ID_DOMAIN; no mail is ever sent there. Accounts made earlier with a real email
    keep working: anything typed with an @ is used as it is. */
@@ -1494,9 +1494,10 @@ function renderTop(){
     app&&S.settings.company_name?h("span",{class:"tag"},S.settings.company_name):null)];
   if(app&&S.isMgr){
     const m=isMgrView();
-    kids.push(h("div",{class:"seg",role:"group","aria-label":"화면 전환"},
-      h("button",{type:"button","aria-pressed":String(!m),onclick:()=>go("today")},"직원"),
-      h("button",{type:"button","aria-pressed":String(m),onclick:()=>go("m-today")},"관리자")));
+    /* One switch, not two buttons: a tap anywhere on it goes to the other side. */
+    kids.push(h("button",{class:"seg",type:"button",role:"switch","aria-checked":String(m),"aria-label":"관리자 화면",
+      onclick:()=>go(m?"today":"m-today")},
+      h("span",{class:m?null:"on"},"직원"),h("span",{class:m?"on":null},"관리자")));
   }
   topEl.hidden=!app;
   topEl.replaceChildren.apply(topEl,kids);
