@@ -113,6 +113,48 @@ insert into public.settings(id, invite_code)
 values (1, upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8)))
 on conflict (id) do nothing;
 
+-- Days nobody is expected at work: public holidays, and the company's own days off.
+-- Public holidays are filled in for the years the government has announced (the yearly
+-- 월력요항, published each June for the year after); a manager adds the company's days
+-- and may take any day out again. Weekends are not listed: they are off without saying.
+-- A day taken out stays in the table, marked: putting it back keeps what kind of day it was.
+create table public.days_off (
+  day date primary key,
+  name text not null check (btrim(name) <> ''),
+  kind text not null default 'company' check (kind in ('public','company')),
+  removed_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+-- 2027: 우주항공청 「2027년 월력요항」 (2026-06-29). 노동절·제헌절 are public holidays from 2026.
+insert into public.days_off(day, name, kind) values
+  ('2026-12-25', '성탄절', 'public'),
+  ('2027-01-01', '신정', 'public'),
+  ('2027-02-06', '설 연휴', 'public'),
+  ('2027-02-07', '설날', 'public'),
+  ('2027-02-08', '설 연휴', 'public'),
+  ('2027-02-09', '대체공휴일(설날)', 'public'),
+  ('2027-03-01', '삼일절', 'public'),
+  ('2027-05-01', '노동절', 'public'),
+  ('2027-05-03', '대체공휴일(노동절)', 'public'),
+  ('2027-05-05', '어린이날', 'public'),
+  ('2027-05-13', '부처님오신날', 'public'),
+  ('2027-06-06', '현충일', 'public'),
+  ('2027-07-17', '제헌절', 'public'),
+  ('2027-07-19', '대체공휴일(제헌절)', 'public'),
+  ('2027-08-15', '광복절', 'public'),
+  ('2027-08-16', '대체공휴일(광복절)', 'public'),
+  ('2027-09-14', '추석 연휴', 'public'),
+  ('2027-09-15', '추석', 'public'),
+  ('2027-09-16', '추석 연휴', 'public'),
+  ('2027-10-03', '개천절', 'public'),
+  ('2027-10-04', '대체공휴일(개천절)', 'public'),
+  ('2027-10-09', '한글날', 'public'),
+  ('2027-10-11', '대체공휴일(한글날)', 'public'),
+  ('2027-12-25', '성탄절', 'public'),
+  ('2027-12-27', '대체공휴일(성탄절)', 'public')
+on conflict (day) do nothing;
+
 alter table public.settings   enable row level security;
 alter table public.profiles   enable row level security;
 alter table public.attendance enable row level security;
@@ -120,9 +162,10 @@ alter table public.leaves     enable row level security;
 alter table public.fixes      enable row level security;
 alter table public.history    enable row level security;
 alter table public.join_tries enable row level security;
+alter table public.days_off   enable row level security;
 
 revoke all on table public.settings, public.profiles, public.attendance, public.leaves,
-  public.fixes, public.history, public.join_tries from anon, authenticated;
+  public.fixes, public.history, public.join_tries, public.days_off from anon, authenticated;
 revoke all on all sequences in schema public from anon, authenticated;
 
 -- ---------------------------------------------------------------- helpers
@@ -665,6 +708,45 @@ begin
   ), '[]'::jsonb);
 end $$;
 
+-- ---------------------------------------------------------------- days off
+
+-- Everyone who uses the app gets the list: it decides which days count as working days.
+create or replace function public.days_off_list() returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare me public.profiles;
+begin
+  me := public._me();
+  return coalesce((select jsonb_agg(jsonb_build_object('day', d.day, 'name', d.name, 'kind', d.kind) order by d.day)
+                   from public.days_off d where d.removed_at is null), '[]'::jsonb);
+end $$;
+
+-- A manager adds a day off. On a day that is already listed this only changes its name;
+-- on a day that was taken out, it puts the day back.
+create or replace function public.mgr_day_off_add(p_day date, p_name text) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare me public.profiles; t date := public.kst_today(); nm text := left(btrim(coalesce(p_name, '')), 20);
+begin
+  me := public._me(true);
+  if p_day is null then raise exception 'bad_request'; end if;
+  if p_day < t - 400 or p_day > t + 800 then raise exception 'bad_dates'; end if;
+  if nm = '' then raise exception 'need_name'; end if;
+  insert into public.days_off(day, name, kind) values (p_day, nm, 'company')
+  on conflict (day) do update set name = excluded.name, removed_at = null;
+  perform public._log(me.id, me.id, 'settings', 'dayoff', '휴무일 추가', p_day::text || ' ' || nm, true);
+  return jsonb_build_object('ok', true);
+end $$;
+
+create or replace function public.mgr_day_off_remove(p_day date) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare me public.profiles; d public.days_off;
+begin
+  me := public._me(true);
+  update public.days_off set removed_at = now() where day = p_day and removed_at is null returning * into d;
+  if not found then raise exception 'not_found'; end if;
+  perform public._log(me.id, me.id, 'settings', 'dayoff', '휴무일 삭제', d.day::text || ' ' || d.name, true);
+  return jsonb_build_object('ok', true);
+end $$;
+
 revoke all on all functions in schema public from public, anon, authenticated;
 
 grant execute on function
@@ -678,6 +760,7 @@ grant execute on function
   public.leave_ask(uuid, text, text, date, date, text),
   public.leave_ask_withdraw(uuid),
   public.leave_calendar(date, date),
+  public.days_off_list(),
   public.fix_request(date, text, time, text, text),
   public.mark_seen(),
   public.set_name(text),
@@ -687,6 +770,8 @@ grant execute on function
   public.mgr_fix_decide(uuid, boolean, text),
   public.mgr_settings(text, text, text, int),
   public.mgr_office(double precision, double precision),
+  public.mgr_day_off_add(date, text),
+  public.mgr_day_off_remove(date),
   public.mgr_member(uuid, text, boolean),
   public.mgr_reset_password(uuid, text)
 to authenticated;

@@ -3,7 +3,7 @@
 
 /* ---------- constants ---------- */
 const CFG=window.APP_CONFIG||{};
-const VERSION="2026.12.02-5";
+const VERSION="2026.12.02-6";
 /* People sign in with an id. The auth server wants an email-shaped name, so an id is kept
    as id@ID_DOMAIN; no mail is ever sent there. Accounts made earlier with a real email
    keep working: anything typed with an @ is used as it is. */
@@ -18,7 +18,7 @@ const VIEWS=["today","leave","team","me","m-today","m-records","m-requests","m-s
 const WD=["일","월","화","수","목","금","토"];
 const KIND={full:"연차",am:"오전 반차",pm:"오후 반차"};
 const STATE={working:["근무 중","ok"],done:["퇴근","ink"],notyet:["출근 전","idle"],leave:["휴가","rest"],
-  noout:["퇴근 미기록","bad"],noin:["출근 미기록","bad"],none:["기록 없음","bad"],na:["기록 시작 전","idle"]};
+  noout:["퇴근 미기록","bad"],noin:["출근 미기록","bad"],none:["기록 없음","bad"],na:["기록 시작 전","idle"],off:["휴무","idle"]};
 const ERR={
   not_signed_in:"로그인이 필요해요.",no_profile:"가입을 먼저 마쳐 주세요.",inactive:"사용이 중지된 계정이에요.",
   not_manager:"관리자만 할 수 있어요.",need_consent:"위치 사용을 허용해야 앱을 쓸 수 있어요.",
@@ -28,6 +28,7 @@ const ERR={
   no_change:"바뀐 내용이 없어요.",need_reason:"사유를 입력해 주세요.",not_pending:"이미 처리된 요청이에요.",
   not_found:"대상을 찾을 수 없어요.",need_fields:"회사명과 보관 기간을 모두 입력해 주세요.",
   bad_code_format:"초대 코드는 공백 없이 6~20자로 정해 주세요.",bad_radius:"반경은 30~5000m 사이로 입력해 주세요.",
+  need_name:"휴무일 이름을 입력해 주세요.",
   last_manager:"관리자가 한 명뿐이라 바꿀 수 없어요. 먼저 다른 관리자를 지정해 주세요.",
   bad_password:"비밀번호는 8자 이상이어야 해요.",bad_name:"이름은 1~30자로 입력해 주세요.",
   too_many:"초대 코드를 여러 번 틀렸어요. 1시간 뒤에 다시 시도해 주세요.",bad_request:"요청을 처리할 수 없어요."
@@ -51,8 +52,10 @@ const dayKey=d=>d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate());
 const parseDay=k=>{const a=k.split("-").map(Number);return new Date(a[0],a[1]-1,a[2]);};
 const addDays=(k,n)=>{const d=parseDay(k);d.setDate(d.getDate()+n);return dayKey(d);};
 const isWeekend=k=>{const w=parseDay(k).getDay();return w===0||w===6;};
-const prevWorkday=k=>{let x=addDays(k,-1);while(isWeekend(x))x=addDays(x,-1);return x;};
-const nextWorkday=k=>{let x=addDays(k,1);while(isWeekend(x))x=addDays(x,1);return x;};
+/* Days nobody is expected at work: weekends, public holidays, the company's own days off. */
+const isOff=k=>isWeekend(k)||!!S.off[k];
+const prevWorkday=k=>{let x=addDays(k,-1);for(let i=0;i<40&&isOff(x);i++)x=addDays(x,-1);return x;};
+const nextWorkday=k=>{let x=addDays(k,1);for(let i=0;i<40&&isOff(x);i++)x=addDays(x,1);return x;};
 const fmtDay=(k,long)=>{const d=parseDay(k);return long?(d.getMonth()+1)+"월 "+d.getDate()+"일 "+WD[d.getDay()]+"요일":(d.getMonth()+1)+"."+pad(d.getDate())+" "+WD[d.getDay()];};
 const fmtDist=m=>m<1000?(Math.round(m/10)*10)+"m":(m/1000).toFixed(1)+"km";
 const isObj=v=>v&&typeof v==="object"&&!Array.isArray(v);
@@ -116,10 +119,10 @@ function authErrText(e){
 
 /* ---------- state ---------- */
 const S={phase:"boot",session:null,me:null,settings:{},today:null,team:[],names:{},people:{},
-  rec:{},hist:{},isMgr:false,loadedFrom:null,mgrFrom:null,offline:false};
+  rec:{},hist:{},isMgr:false,loadedFrom:null,mgrFrom:null,offline:false,off:{},offAt:0};
 const ui={view:"today",place:"",memo:"",busy:null,geoErr:null,justStamped:null,leaveForm:null,
   mDay:null,mPerson:null,mMonth:null,authMode:"login",auth:{name:"",id:"",password:"",password2:"",code:""},
-  authErr:"",authBusy:false,pendingJoin:null,setup:null,mset:null,pwf:null,withdrawArmed:false};
+  authErr:"",authBusy:false,pendingJoin:null,setup:null,withdrawArmed:false,noteOpen:false,missTime:""};
 (function(){const v=(location.hash||"").slice(1);if(VIEWS.indexOf(v)>=0) ui.view=v;})();
 const todayKey=()=>S.today||kstDay(Date.now());
 
@@ -215,6 +218,7 @@ function dayState(id,k){
   const lv=leaveOn(id,k);
   if(lv&&lv.kind==="full") return "leave";
   if(k>today) return "future";
+  if(isOff(k)) return "off";
   if(k===today) return "notyet";
   const f=firstDay(id);
   return (f&&f<=k)?"none":"na";
@@ -347,8 +351,13 @@ function refresh(){
   if(refreshing) return refreshing;
   refreshing=(async()=>{
     try{
-      const st=await call("get_state",S.mgrFrom?{p_from:S.mgrFrom}:{});
-      applyState(st);S.offline=false;routePhase();
+      /* Days off change rarely: asked for at the start, after a manager edits them, and now and then. */
+      const needOff=!S.offAt||Date.now()-S.offAt>600000;
+      const got=await Promise.all([call("get_state",S.mgrFrom?{p_from:S.mgrFrom}:{}),
+        needOff?call("days_off_list").catch(()=>null):null]);
+      applyState(got[0]);
+      if(got[1]){S.off={};got[1].forEach(d=>{S.off[d.day]=d;});S.offAt=Date.now();}
+      S.offline=false;routePhase();
     }catch(e){
       const m=(e&&e.message)||"";
       if(m.indexOf("inactive")>=0) S.phase="inactive";
@@ -366,8 +375,9 @@ function routePhase(){
   if(S.phase!=="consent") gate.state="idle";
 }
 function resetState(){
-  S.session=null;S.me=null;S.rec={};S.hist={};S.team=[];S.people={};S.names={};S.isMgr=false;S.mgrFrom=null;
-  ui.view="today";ui.pendingJoin=null;ui.setup=null;ui.mset=null;ui.geoErr=null;ui.busy=null;ui.pwf=null;ui.nameDraft=null;ui.cool=false;
+  S.session=null;S.me=null;S.rec={};S.hist={};S.team=[];S.people={};S.names={};S.isMgr=false;S.mgrFrom=null;S.off={};S.offAt=0;
+  ui.view="today";ui.pendingJoin=null;ui.setup=null;ui.geoErr=null;ui.busy=null;ui.cool=false;
+  ui.noteOpen=false;ui.missTime="";ui.place="";ui.memo="";ui.mPerson=null;ui.mMonth=null;ui.mDay=null;
   gate.state="idle";gate.code=null;gate.hint=false;gate.run++;
   cal.ym=null;cal.data={};cal.failed={};
   try{if(location.hash) history.replaceState(null,"",location.pathname+location.search);}catch(e){}
@@ -474,7 +484,7 @@ async function doClock(which,noGps){
   try{
     await call("clock",{p_which:which,p_lat:pos?pos.lat:null,p_lng:pos?pos.lng:null,p_acc:pos?pos.acc:null,
       p_place:ui.place.trim(),p_memo:which==="out"?ui.memo.trim():""});
-    ui.justStamped=which;ui.place="";
+    ui.justStamped=which;ui.place="";ui.noteOpen=false;
     if(which==="out") ui.memo="";
     if(which==="in"){
       /* The same button now means "clock out": hold it a moment so a second tap cannot do that by accident. */
@@ -515,6 +525,7 @@ function openSheet(title,build){
     build());
   const ov=h("div",{class:"overlay"},panel);
   ov.addEventListener("click",e=>{if(e.target===ov) closeSheet();});
+  toastClear();
   sheetRoot.replaceChildren(ov);
   panel.focus();
 }
@@ -888,15 +899,19 @@ function actionArea(r,carry){
   }
   const working=!!(carry||(r&&r.in));
   const which=working?"out":"in";
-  const place=h("input",{type:"text",id:"place",maxlength:"40",placeholder:"예: 수원 ○○상사",value:ui.place});
-  place.addEventListener("input",()=>{ui.place=place.value;});
-  const fields=h("div",{class:"fields"},field("장소 (선택)",place));
-  if(working){
-    const memo=h("input",{type:"text",id:"memo",maxlength:"80",value:ui.memo});
-    memo.addEventListener("input",()=>{ui.memo=memo.value;});
-    fields.append(field("메모 (선택)",memo));
+  /* Place and memo are optional, so they stay folded away until someone wants them. */
+  const open=ui.noteOpen||!!ui.place||!!(working&&ui.memo);
+  if(open){
+    const place=h("input",{type:"text",id:"place",maxlength:"40",placeholder:"예: 수원 ○○상사",value:ui.place});
+    place.addEventListener("input",()=>{ui.place=place.value;});
+    const fields=h("div",{class:"fields"},field("장소 (선택)",place));
+    if(working){
+      const memo=h("input",{type:"text",id:"memo",maxlength:"80",value:ui.memo});
+      memo.addEventListener("input",()=>{ui.memo=memo.value;});
+      fields.append(field("메모 (선택)",memo));
+    }
+    box.append(fields);
   }
-  box.append(fields);
   if(ui.geoErr&&ui.geoErr.which===which){
     box.append(h("div",{class:"alert"},h("p",null,geoErrText(ui.geoErr.code)),
       h("div",{class:"btn-row"},
@@ -906,15 +921,52 @@ function actionArea(r,carry){
   }
   const label=ui.busy==="geo"?"위치 확인 중":ui.busy==="save"?"기록하는 중":ui.cool&&working?"출근했어요":(working?"퇴근할게요":"출근할게요");
   box.append(h("button",{class:"stampbtn"+(ui.busy?" small-text":""),type:"button",id:"stamp",disabled:!!ui.busy||!!(ui.cool&&working),onclick:()=>doClock(which)},label));
-  if(!working&&!ui.busy) box.append(h("button",{class:"btn-quiet center",type:"button",onclick:()=>doClock("out")},"출근 없이 퇴근만 기록"));
+  if(!ui.busy){
+    const more=[];
+    if(!open) more.push(h("button",{class:"btn-quiet",type:"button",onclick:()=>{
+      ui.noteOpen=true;renderAll();
+      const el=document.getElementById("place");if(el) el.focus();
+    }},working?"장소·메모 추가":"장소 추가"));
+    if(!working) more.push(h("button",{class:"btn-quiet",type:"button",onclick:()=>doClock("out")},"출근 없이 퇴근만 기록"));
+    if(more.length) box.append(h("div",{class:"quiet-row"},more));
+  }
   return box;
+}
+/* A day with a clock-in and no clock-out, and no request already waiting for it. */
+function missedOut(){
+  const me=S.me.id,today=todayKey();
+  const waiting={};
+  fixesOf(me).forEach(c=>{if(c.status==="pending"&&c.which==="out") waiting[c.day]=1;});
+  for(let k=addDays(today,-1),n=0;n<14;k=addDays(k,-1),n++){
+    if(dayState(me,k)==="noout"&&!waiting[k]) return k;
+  }
+  return null;
+}
+/* The time is all that is asked for; it goes to a manager as an ordinary correction request. */
+function missedCard(k){
+  const me=S.me.id,r=dayRec(me,k),inAt=fmtTime(r.in.t);
+  const tm=h("input",{type:"time",id:"miss-time",value:ui.missTime||""});
+  tm.addEventListener("input",()=>{ui.missTime=tm.value;});
+  const err=h("p",{class:"err",role:"alert"});
+  return h("section",{class:"fixnow","aria-label":"퇴근 누락"},
+    h("h2",null,fmtDay(k)+" 퇴근 기록이 없어요"),
+    h("p",{class:"sub"},"출근 "+inAt),
+    h("div",{class:"fixnow-row"},field("퇴근한 시각",tm),
+      h("button",{class:"btn primary",type:"button",onclick:()=>{
+        const v=tm.value;
+        if(!v){err.textContent="퇴근한 시각을 입력해 주세요.";tm.focus();return;}
+        if(v<=inAt){err.textContent="출근 시각보다 늦은 시각을 입력해 주세요.";tm.focus();return;}
+        ui.missTime="";
+        act(()=>call("fix_request",{p_day:k,p_which:"out",p_time:v,p_place:"",p_reason:"퇴근 누락"}),"퇴근 시각을 보냈어요.");
+      }},"보내기")),
+    err);
 }
 function myRecentDays(id,n){
   const first=firstDay(id),out=[];
   if(!first) return out;
   const has=new Set(daysWithData(id));
   for(let k=addDays(todayKey(),-1);k>=first&&out.length<n;k=addDays(k,-1)){
-    if(!isWeekend(k)||has.has(k)) out.push(k);
+    if(!isOff(k)||has.has(k)) out.push(k);
   }
   return out;
 }
@@ -946,9 +998,11 @@ function viewToday(){
       h("ul",null,notices.slice(0,5).map(n=>h("li",null,n.text))),
       h("button",{class:"btn small",type:"button",onclick:()=>act(()=>call("mark_seen"))},"확인했어요")));
   }
+  const miss=missedOut();
+  if(miss) out.push(missedCard(miss));
   out.push(h("section",{class:"daycard","aria-label":"오늘의 출근부"},
     h("div",{class:"daycard-head"},
-      h("div",null,h("p",{class:"who"},nameOf(me)),h("p",{class:"date"},fmtDay(k,true))),
+      h("div",null,h("p",{class:"who"},nameOf(me)),h("p",{class:"date"},fmtDay(k,true)+(S.off[k]?", "+S.off[k].name:""))),
       h("p",{class:"clock",id:"clock"},nowHM())),
     h("div",{class:"slots"},
       slot("출근",r&&r.in,carry||k,-7,ui.justStamped==="in"),
@@ -991,11 +1045,13 @@ function calSection(){
   for(let n=1;n<=b.days;n++){
     const d=ym+"-"+pad(n);
     const list=(byDay[d]||[]).slice().sort((x,y)=>(y.user_id===me)-(x.user_id===me));
-    const kids=[h("span",{class:"cal-num"},String(n))];
-    list.slice(0,2).forEach(l=>kids.push(h("span",{class:"cal-name"+(l.user_id===me?" mine":"")+(l.status==="pending"?" wait":"")},l.name+(l.kind==="full"?"":"½"))));
-    if(list.length>2) kids.push(h("span",{class:"cal-more"},"+"+(list.length-2)));
+    const off=S.off[d],room=off?1:2;
+    const kids=[h("span",{class:"cal-num"+(off?" off":"")},String(n))];
+    if(off) kids.push(h("span",{class:"cal-hol"},off.name.replace(/\(.*\)$/,"")));
+    list.slice(0,room).forEach(l=>kids.push(h("span",{class:"cal-name"+(l.user_id===me?" mine":"")+(l.status==="pending"?" wait":"")},l.name+(l.kind==="full"?"":"½"))));
+    if(list.length>room) kids.push(h("span",{class:"cal-more"},"+"+(list.length-room)));
     const td=h("td",{class:d===today?"cal-today":null});
-    if(list.length) td.append(h("button",{class:"cal-day",type:"button","aria-label":fmtDay(d,true)+", 휴가 "+list.length+"명",onclick:()=>calDaySheet(d,list)},kids));
+    if(list.length) td.append(h("button",{class:"cal-day",type:"button","aria-label":fmtDay(d,true)+(off?", "+off.name:"")+", 휴가 "+list.length+"명",onclick:()=>calDaySheet(d,list)},kids));
     else td.append(h("div",{class:"cal-day"},kids));
     tr.append(td);
     if((b.first+n)%7===0){body.append(tr);tr=h("tr");}
@@ -1013,7 +1069,7 @@ function calSection(){
     cal.failed[ym]?h("button",{class:"btn-quiet center",type:"button",onclick:()=>{delete cal.failed[ym];renderAll();}},"달력 다시 불러오기"):null);
 }
 function calDaySheet(d,list){
-  openSheet(fmtDay(d,true),()=>h("div",{class:"sheet-body"},h("div",{class:"rows"},list.map(l=>h("div",{class:"row"},
+  openSheet(fmtDay(d,true),()=>h("div",{class:"sheet-body"},S.off[d]?h("p",{class:"sub"},S.off[d].name):null,h("div",{class:"rows"},list.map(l=>h("div",{class:"row"},
     h("div",{class:"row-head"},h("p",{class:"strong"},l.name),l.status==="pending"?chip("승인 대기","wait"):null),
     h("p",{class:"sub"},KIND[l.kind]+(l.to_day!==l.from_day?", "+fmtDay(l.from_day)+" ~ "+fmtDay(l.to_day):"")))))));
 }
@@ -1070,22 +1126,53 @@ function viewTeam(){
 }
 
 /* ---------- view: employee, me ---------- */
+/* A settings line: what it is, what it is now, and one button that opens the form. */
+function setRow(label,value,btn,onTap,sub){
+  return h("div",{class:"set"},
+    h("div",{class:"set-main"},h("p",{class:"set-k"},label),value?h("p",{class:"set-v"},value):null,sub?h("p",{class:"sub"},sub):null),
+    btn?h("button",{class:"btn small",type:"button","aria-label":label+" "+btn,onclick:onTap},btn):null);
+}
+function nameSheet(){
+  openSheet("이름 변경",()=>{
+    const inp=h("input",{type:"text",id:"me-name",maxlength:"30",value:S.me.name});
+    const err=h("p",{class:"err",role:"alert"});
+    return h("div",{class:"sheet-body"},field("이름",inp),err,btnRow("저장",()=>{
+      const v=inp.value.trim();
+      if(!v){err.textContent="이름을 입력해 주세요.";inp.focus();return;}
+      closeSheet();
+      act(()=>call("set_name",{p_name:v}),"이름을 바꿨어요.");
+    }));
+  });
+}
+function passwordSheet(){
+  openSheet("비밀번호 변경",()=>{
+    const cur=h("input",{type:"password",id:"pw-cur",maxlength:"72",autocomplete:"current-password"});
+    const nw=h("input",{type:"password",id:"pw-new",maxlength:"72",autocomplete:"new-password"});
+    const nw2=h("input",{type:"password",id:"pw-new2",maxlength:"72",autocomplete:"new-password"});
+    const err=h("p",{class:"err",role:"alert"});
+    const ok=h("button",{class:"btn primary",type:"submit"},"비밀번호 바꾸기");
+    const form=h("form",{class:"sheet-body",novalidate:true},
+      field("현재 비밀번호",cur),field("새 비밀번호 (8자 이상)",nw),field("새 비밀번호 확인",nw2),err,
+      h("div",{class:"btn-row end"},h("button",{class:"btn",type:"button",onclick:closeSheet},"취소"),ok));
+    form.addEventListener("submit",async e=>{
+      e.preventDefault();
+      if(ok.disabled) return;
+      ok.disabled=true;ok.textContent="바꾸는 중";err.textContent="";
+      const m=await changePassword(cur.value,nw.value,nw2.value);
+      if(m){err.textContent=m;ok.disabled=false;ok.textContent="비밀번호 바꾸기";return;}
+      closeSheet();toast("비밀번호를 바꿨어요.");
+    });
+    return form;
+  });
+}
 function viewMe(){
   const out=banners(),email=(S.session&&S.session.user&&S.session.user.email)||"";
-  if(!ui.pwf) ui.pwf={cur:"",next:"",next2:"",err:"",busy:false};
-  const pf=ui.pwf;
-  if(ui.nameDraft==null) ui.nameDraft=S.me.name;
-  const nameIn=h("input",{type:"text",id:"me-name",maxlength:"30",value:ui.nameDraft});
-  nameIn.addEventListener("input",()=>{ui.nameDraft=nameIn.value;});
   out.push(h("section",{class:"sec"},h("h2",null,"내 정보"),
-    h("dl",{class:"kv"},h("dt",null,"아이디"),h("dd",null,idOf(email)),h("dt",null,"역할"),h("dd",null,S.isMgr?"관리자":"직원")),
-    field("이름",nameIn),
-    h("div",{class:"btn-row"},h("button",{class:"btn small",type:"button",onclick:()=>{
-      const v=nameIn.value.trim();
-      if(!v){toast("이름을 입력해 주세요.");return;}
-      ui.nameDraft=null;
-      act(()=>call("set_name",{p_name:v}),"이름을 바꿨어요.");
-    }},"이름 저장"))));
+    h("div",{class:"sets"},
+      setRow("아이디",idOf(email)),
+      setRow("역할",S.isMgr?"관리자":"직원"),
+      setRow("이름",S.me.name,"변경",nameSheet),
+      setRow("비밀번호","","변경",passwordSheet))));
   out.push(h("section",{class:"sec"},h("h2",null,"위치 정보 제공 동의"),
     h("div",{class:"row-head"},h("p",null,S.me.consent_at?fmtDay(kstDay(Date.parse(S.me.consent_at)))+" 동의":"동의"),chip("동의함","ok")),
     h("details",null,h("summary",null,"안내 보기"),h("div",{class:"box"},termsList())),
@@ -1097,14 +1184,6 @@ function viewMe(){
       }
       ui.withdrawArmed=false;declineAndLeave();
     }},ui.withdrawArmed?"한 번 더 누르면 철회돼요":"동의 철회"))));
-  const pwForm=h("form",{class:"fields",novalidate:true},
-    field("현재 비밀번호",bindInput(h("input",{type:"password",id:"pw-cur",maxlength:"72",autocomplete:"current-password",value:pf.cur}),pf,"cur")),
-    field("새 비밀번호 (8자 이상)",bindInput(h("input",{type:"password",id:"pw-new",maxlength:"72",autocomplete:"new-password",value:pf.next}),pf,"next")),
-    field("새 비밀번호 확인",bindInput(h("input",{type:"password",id:"pw-new2",maxlength:"72",autocomplete:"new-password",value:pf.next2}),pf,"next2")),
-    h("p",{class:"err",role:"alert"},pf.err),
-    h("div",{class:"btn-row"},h("button",{class:"btn small",type:"submit",disabled:pf.busy},pf.busy?"바꾸는 중":"비밀번호 바꾸기")));
-  pwForm.addEventListener("submit",e=>{e.preventDefault();if(!pf.busy) changePassword();});
-  out.push(h("section",{class:"sec"},h("h2",null,"비밀번호 변경"),pwForm));
   out.push(h("section",{class:"sec"},
     h("div",{class:"btn-row"},
       installEvt?h("button",{class:"btn",type:"button",onclick:()=>{const e=installEvt;installEvt=null;try{e.prompt();}catch(_){}renderAll();}},"홈 화면에 추가"):null,
@@ -1112,24 +1191,22 @@ function viewMe(){
     h("p",{class:"ver"},"버전 "+VERSION)));
   return out;
 }
-/* The current password is checked by signing in with it; only then is the new one set. */
-async function changePassword(){
-  const f=ui.pwf,email=S.session&&S.session.user&&S.session.user.email;
-  const fail=m=>{f.err=m;f.busy=false;renderAll();};
-  if(!f.cur){fail("현재 비밀번호를 입력해 주세요.");return;}
-  if(f.next.length<8){fail("새 비밀번호는 8자 이상으로 정해 주세요.");return;}
-  if(f.next!==f.next2){fail("새 비밀번호 두 칸이 서로 달라요. 다시 입력해 주세요.");return;}
-  if(f.next===f.cur){fail("지금 쓰는 비밀번호와 다른 것으로 정해 주세요.");return;}
-  f.busy=true;f.err="";renderAll();
-  const a=await sb.auth.signInWithPassword({email:email,password:f.cur});
+/* The current password is checked by signing in with it; only then is the new one set.
+   Answers with what went wrong, or with nothing when the password is changed. */
+async function changePassword(cur,next,next2){
+  const email=S.session&&S.session.user&&S.session.user.email;
+  if(!cur) return "현재 비밀번호를 입력해 주세요.";
+  if(next.length<8) return "새 비밀번호는 8자 이상으로 정해 주세요.";
+  if(next!==next2) return "새 비밀번호 두 칸이 서로 달라요. 다시 입력해 주세요.";
+  if(next===cur) return "지금 쓰는 비밀번호와 다른 것으로 정해 주세요.";
+  const a=await sb.auth.signInWithPassword({email:email,password:cur});
   if(a.error){
     const wrong=a.error.code==="invalid_credentials"||/invalid login/i.test(a.error.message||"");
-    fail(wrong?"현재 비밀번호가 맞지 않아요.":authErrText(a.error));return;
+    return wrong?"현재 비밀번호가 맞지 않아요.":authErrText(a.error);
   }
   S.session=a.data.session;
-  const r=await sb.auth.updateUser({password:f.next});
-  if(r.error){fail(authErrText(r.error));return;}
-  ui.pwf=null;renderAll();toast("비밀번호를 바꿨어요.");
+  const r=await sb.auth.updateUser({password:next});
+  return r.error?authErrText(r.error):"";
 }
 
 /* ---------- view: manager, daily status ---------- */
@@ -1145,10 +1222,11 @@ function viewMToday(){
   const out=banners();
   out.push(h("div",{class:"stepper"},
     h("button",{class:"btn small",type:"button",onclick:()=>{ui.mDay=prevWorkday(k);renderAll();}},"이전 근무일"),
-    h("p",{class:"stepper-label"},fmtDay(k,true)+(k===today?" 오늘":"")),
+    h("p",{class:"stepper-label"},fmtDay(k,true)+(k===today?" 오늘":""),S.off[k]?h("small",null,S.off[k].name):null),
     h("button",{class:"btn small",type:"button",disabled:k>=today,onclick:()=>{const n=nextWorkday(k);ui.mDay=n>=today?null:n;renderAll();}},"다음 근무일")));
   out.push(k===today
-    ?h("div",{class:"stats"},stat(cnt(["working"]),"근무 중"),stat(cnt(["done","noin"]),"퇴근"),stat(cnt(["leave"]),"휴가"),stat(cnt(["notyet"]),"출근 전"))
+    ?h("div",{class:"stats"},stat(cnt(["working"]),"근무 중"),stat(cnt(["done","noin"]),"퇴근"),stat(cnt(["leave"]),"휴가"),
+        isOff(k)?stat(cnt(["off"]),"휴무"):stat(cnt(["notyet"]),"출근 전"))
     :h("div",{class:"stats"},stat(cnt(["done","working","noout","noin"]),"출근"),stat(cnt(["leave"]),"휴가"),stat(cnt(["noout","noin","none"]),"확인 필요")));
   if(k===today){
     const y=prevWorkday(today);
@@ -1157,15 +1235,18 @@ function viewMToday(){
       h("p",null,fmtDay(y)+"에 확인이 필요한 기록이 "+miss.length+"건 있어요: "+miss.map(nameOf).join(", ")),
       h("div",{class:"btn-row"},h("button",{class:"btn small",type:"button",onclick:()=>{ui.mDay=y;renderAll();viewEl.scrollTop=0;}},"그날 기록 보기"))));
   }
-  const order={noout:0,noin:0,none:0,working:1,done:2,notyet:3,leave:4,na:5,future:5};
+  const order={noout:0,noin:0,none:0,working:1,done:2,notyet:3,leave:4,off:5,na:6,future:6};
   rows.sort((a,b)=>order[a.st]-order[b.st]);
   out.push(h("section",{class:"sec"},h("div",{class:"rows"},rows.map(x=>{
     const r=dayRec(x.id,k)||{},lv=leaveOn(x.id,k);
-    const row=h("div",{class:"row"},h("div",{class:"row-head"},nameTag(x.id),stateChip(x.st)));
-    if(["leave","na","notyet","future"].indexOf(x.st)<0) put(row,timeLines(r,k,x.st));
+    const open=()=>{ui.mPerson=x.id;ui.mMonth=k.slice(0,7);go("m-records");};
+    /* The whole card opens that person's records. The name is the real button, for keyboards and screen readers. */
+    const row=h("div",{class:"row tap",onclick:e=>{if(!e.target.closest("a,button")) open();}},
+      h("div",{class:"row-head"},h("button",{class:"p-open",type:"button",onclick:open},nameTag(x.id)),
+        h("span",{class:"row-end"},stateChip(x.st),h("span",{class:"chev","aria-hidden":"true"},"›"))));
+    if(["leave","na","notyet","future","off"].indexOf(x.st)<0) put(row,timeLines(r,k,x.st));
     if(r.out&&r.out.memo) row.append(h("p",{class:"rec-memo"},"메모: "+r.out.memo));
     if(lv) row.append(h("p",{class:"sub"},"승인된 "+KIND[lv.kind]));
-    row.append(h("div",{class:"btn-row"},h("button",{class:"btn-quiet",type:"button",onclick:()=>{ui.mPerson=x.id;ui.mMonth=k.slice(0,7);go("m-records");}},"이 직원의 기록 보기")));
     return row;
   }))));
   if(outside.length) out.push(h("section",{class:"sec"},h("h2",null,"앱을 쓰지 않는 직원 "+outside.length+"명"),
@@ -1173,12 +1254,12 @@ function viewMToday(){
   return out;
 }
 
-/* ---------- view: manager, records by person and month ---------- */
+/* ---------- view: manager, numbers by month, then one person's days ---------- */
 /* One person's month: the days that count, and the totals. A day counts when it is a weekday
    or has a record, from the person's first day up to today. */
 function monthStats(id,ym){
   const today=todayKey(),has=new Set(daysWithData(id));
-  const days=monthDays(ym).filter(k=>k<=today&&(!isWeekend(k)||has.has(k))).reverse()
+  const days=monthDays(ym).filter(k=>k<=today&&(!isOff(k)||has.has(k))).reverse()
     .map(k=>({k:k,st:dayState(id,k)})).filter(x=>x.st!=="na"&&!(x.k===today&&x.st==="notyet"));
   let ms=0,leave=0,noLoc=0;
   const blind=e=>!!e&&e.src!=="fix"&&e.lat==null;
@@ -1192,7 +1273,7 @@ function monthStats(id,ym){
   return {days:days,worked:cnt(["done","working","noout","noin"]),leave:leave,check:cnt(["noout","noin","none"]),ms:ms,noLoc:noLoc,cnt:cnt};
 }
 const fmtHours=ms=>{const m=Math.round(ms/60000);return Math.floor(m/60)+":"+pad(m%60);};
-function monthSummary(ym,pid){
+function monthSummary(ym){
   const rows=mgrIds(true).map(id=>({id:id,m:monthStats(id,ym)})).filter(x=>S.people[x.id].active||x.m.days.length);
   const num=(v,bad)=>h("td",{class:"num"+(bad&&v?" bad":"")},String(v));
   return h("section",{class:"sec"},
@@ -1201,8 +1282,8 @@ function monthSummary(ym,pid){
     h("table",{class:"sum"},
       h("thead",null,h("tr",null,h("th",{scope:"col"},"이름"),h("th",{scope:"col",class:"num"},"출근일"),h("th",{scope:"col",class:"num"},"근무시간"),
         h("th",{scope:"col",class:"num"},"휴가"),h("th",{scope:"col",class:"num"},"확인 필요"))),
-      h("tbody",null,rows.map(x=>h("tr",{class:x.id===pid?"on":null},
-        h("th",{scope:"row"},h("button",{class:"sum-name",type:"button",onclick:()=>{ui.mPerson=x.id;renderAll();}},
+      h("tbody",null,rows.map(x=>h("tr",null,
+        h("th",{scope:"row"},h("button",{class:"sum-name",type:"button",onclick:()=>{ui.mPerson=x.id;renderAll();viewEl.scrollTop=0;}},
           nameOf(x.id)+(S.people[x.id].active?"":" (사용 중지)"))),
         num(x.m.worked),num(fmtHours(x.m.ms)),num(x.m.leave),num(x.m.check,true))))));
 }
@@ -1269,7 +1350,7 @@ function xlsxBlob(sheets){
    coordinates: a file that leaves the app should not carry more than the month's books need. */
 function exportMonth(ym){
   const first=ym+"-01",last=monthDays(ym).pop(),hrs=ms=>Math.round(ms/36000)/100;
-  const word={done:"정상",working:"근무 중",noout:"퇴근 미기록",noin:"출근 미기록",none:"기록 없음",leave:"휴가"};
+  const word={done:"정상",working:"근무 중",noout:"퇴근 미기록",noin:"출근 미기록",none:"기록 없음",leave:"휴가",off:"휴무"};
   const clock=(e,k)=>!e?"":(kstDay(e.t)!==k?"다음 날 ":"")+fmtTime(e.t);
   const sum=[["이름","아이디","출근일","근무시간(시간)","휴가(일)","퇴근 미기록","출근 미기록","기록 없음","위치 미확인"]];
   const daily=[["이름","날짜","요일","상태","출근","출근 위치","퇴근","퇴근 위치","근무시간(시간)","메모"]];
@@ -1320,19 +1401,21 @@ function showMonth(ym){
 }
 function viewMRecords(){
   const today=todayKey(),ids=mgrIds(true),cur=today.slice(0,7);
-  let pid=ui.mPerson;
-  if(!pid||ids.indexOf(pid)<0) pid=ids[0];
+  const pid=ui.mPerson&&ids.indexOf(ui.mPerson)>=0?ui.mPerson:null;
   const ym=ui.mMonth||cur,out=banners();
-  const sel=selectEl("m-person",ids.map(id=>[id,nameOf(id)+(S.people[id].active?"":" (사용 중지)")]),pid);
-  sel.addEventListener("change",()=>{ui.mPerson=sel.value;renderAll();});
   const a=ym.split("-").map(Number);
-  out.push(h("div",{class:"stepper"},
+  const stepper=h("div",{class:"stepper"},
     h("button",{class:"btn small",type:"button",onclick:()=>showMonth(shiftMonth(ym,-1))},"이전 달"),
     h("p",{class:"stepper-label"},a[0]+"년 "+a[1]+"월"),
-    h("button",{class:"btn small",type:"button",disabled:ym>=cur,onclick:()=>showMonth(shiftMonth(ym,1))},"다음 달")));
-  out.push(monthSummary(ym,pid));
+    h("button",{class:"btn small",type:"button",disabled:ym>=cur,onclick:()=>showMonth(shiftMonth(ym,1))},"다음 달"));
+  /* Everyone's month first. A name opens that person's days. */
+  if(!pid){
+    out.push(stepper,monthSummary(ym));
+    return out;
+  }
+  out.push(h("button",{class:"btn-quiet back",type:"button",onclick:()=>{ui.mPerson=null;renderAll();viewEl.scrollTop=0;}},"‹ 전체 보기"),stepper);
   const m=monthStats(pid,ym),days=m.days;
-  const sec=h("section",{class:"sec"},h("h2",null,"직원별 기록"),h("div",{class:"fields"},field("직원",sel)));
+  const sec=h("section",{class:"sec"},h("h2",null,nameOf(pid)+(S.people[pid].active?"":" (사용 중지)")));
   if(!days.length) sec.append(h("p",{class:"empty"},"이 달에는 기록이 없어요."));
   else{
     sec.append(h("div",{class:"stats"},stat(m.worked,"출근한 날"),stat(fmtHours(m.ms),"근무시간"),stat(m.leave,"휴가"),stat(m.check,"확인 필요")));
@@ -1406,70 +1489,149 @@ function viewMRequests(){
 }
 
 /* ---------- view: manager, settings ---------- */
+function companySheet(){
+  const s=S.settings;
+  openSheet("회사 설정",()=>{
+    const company=h("input",{type:"text",id:"ms-company",maxlength:"60",value:s.company_name||""});
+    const ret=h("input",{type:"text",id:"ms-ret",maxlength:"100",placeholder:"예: 수집일로부터 1년",value:s.retention||""});
+    const code=h("input",{type:"text",id:"ms-code",maxlength:"20",autocapitalize:"characters",autocomplete:"off",value:s.invite_code||""});
+    const radius=h("input",{type:"number",id:"ms-radius",min:"30",max:"5000",inputmode:"numeric",value:String(s.office_radius||200)});
+    /* Said only while the retention period is actually being changed. */
+    const note=h("p",{class:"note",hidden:true},"저장하면 모든 직원이 안내를 다시 확인해요.");
+    ret.addEventListener("input",()=>{note.hidden=!(s.retention&&ret.value.trim()!==s.retention);});
+    const err=h("p",{class:"err",role:"alert"});
+    return h("div",{class:"sheet-body"},
+      field("회사명",company),field("위치 기록 보관 기간",ret),note,
+      field("초대 코드 (6~20자)",code),field("본사로 보는 반경 (m)",radius),err,
+      btnRow("설정 저장",async()=>{
+        const r=parseInt(radius.value,10);
+        if(!company.value.trim()||!ret.value.trim()){err.textContent=ERR.need_fields;return;}
+        if(!(r>=30&&r<=5000)){err.textContent=ERR.bad_radius;return;}
+        try{await call("mgr_settings",{p_company:company.value,p_code:code.value,p_retention:ret.value,p_radius:r});}
+        catch(e){err.textContent=errText(e);return;}
+        closeSheet();
+        await refresh();renderAll();toast("설정을 저장했어요.");
+      }));
+  });
+}
+function officeSheet(){
+  const s=S.settings,office=s.office_lat!=null;
+  openSheet("본사 위치",()=>{
+    const err=h("p",{class:"err",role:"alert"});
+    const text="지금 있는 곳을 본사로 등록";
+    const reg=h("button",{class:"btn primary",type:"button"},text);
+    reg.addEventListener("click",async()=>{
+      reg.disabled=true;reg.textContent="위치 확인 중";err.textContent="";
+      let pos=null;
+      try{pos=await getPosition();}catch(e){reg.disabled=false;reg.textContent=text;err.textContent=geoErrText((e&&e.code)||2);return;}
+      closeSheet();
+      act(()=>call("mgr_office",{p_lat:pos.lat,p_lng:pos.lng}),"본사로 등록했어요. 오차 약 "+fmtDist(pos.acc));
+    });
+    return h("div",{class:"sheet-body"},
+      office?null:h("p",{class:"sub"},"등록하면 기록에 본사와의 거리가 표시돼요."),
+      h("div",{class:"btn-col"},reg,
+        office?mapA(s.office_lat,s.office_lng,"본사","지도에서 보기","btn"):null,
+        office?h("button",{class:"btn danger",type:"button",onclick:()=>{closeSheet();act(()=>call("mgr_office",{p_lat:null,p_lng:null}),"본사 위치를 지웠어요.");}},"본사 위치 지우기"):null),
+      err);
+  });
+}
+/* Public holidays come with the app; the company's own days off are added here. Any day can be taken out. */
+function daysOffSheet(){
+  openSheet("휴무일",()=>{
+    const body=h("div",{class:"sheet-body"});
+    /* What is being typed survives the list being redrawn. */
+    const draft={day:"",name:""};
+    let armed=null;
+    const draw=()=>{
+      /* From the start of last month on: recent days still count in the month's numbers. */
+      const today=todayKey(),from=shiftMonth(today.slice(0,7),-1)+"-01";
+      const keys=Object.keys(S.off).filter(k=>k>=from).sort();
+      const day=bindInput(h("input",{type:"date",id:"off-day",min:addDays(today,-400),max:addDays(today,800),value:draft.day}),draft,"day");
+      const name=bindInput(h("input",{type:"text",id:"off-name",maxlength:"20",placeholder:"예: 창립기념일",value:draft.name}),draft,"name");
+      const err=h("p",{class:"err",role:"alert"});
+      const add=h("button",{class:"btn primary",type:"button"},"추가");
+      const change=async(fn,args)=>{
+        try{await call(fn,args);}catch(e){err.textContent=errText(e);return false;}
+        S.offAt=0;await refresh();renderAll();
+        return true;
+      };
+      add.addEventListener("click",async()=>{
+        if(!day.value){err.textContent="날짜를 골라 주세요.";return;}
+        if(!name.value.trim()){err.textContent=ERR.need_name;name.focus();return;}
+        add.disabled=true;
+        if(await change("mgr_day_off_add",{p_day:day.value,p_name:name.value.trim()})){draft.day="";draft.name="";draw();}
+        else add.disabled=false;
+      });
+      const list=[];
+      let year="";
+      armed=null;
+      keys.forEach(k=>{
+        if(k.slice(0,4)!==year){year=k.slice(0,4);list.push(h("h3",null,year+"년"));}
+        const d=S.off[k];
+        const del=h("button",{class:"btn-quiet del",type:"button","aria-label":fmtDay(k)+" "+d.name+" 지우기"},"지우기");
+        const rest=b=>{b.textContent="지우기";b.classList.remove("armed");};
+        /* Taking a day out takes two taps on the same line. */
+        del.addEventListener("click",async()=>{
+          if(armed!==del){
+            if(armed) rest(armed);
+            armed=del;del.textContent="한 번 더";del.classList.add("armed");
+            setTimeout(()=>{if(armed===del){armed=null;rest(del);}},4000);
+            return;
+          }
+          armed=null;del.disabled=true;
+          if(await change("mgr_day_off_remove",{p_day:k})) draw();
+          else{del.disabled=false;rest(del);}
+        });
+        list.push(h("div",{class:"set"},
+          h("div",{class:"set-main"},h("p",{class:"set-v"},fmtDay(k)+" "+d.name,d.kind==="public"?h("span",{class:"mini"},"공휴일"):null)),del));
+      });
+      body.replaceChildren(
+        h("div",{class:"off-add"},field("날짜",day),field("이름",name),add),err,
+        keys.length?h("div",{class:"sets"},list):h("p",{class:"empty"},"등록된 휴무일이 없어요."));
+    };
+    draw();
+    return body;
+  });
+}
+function memberSheet(id){
+  const p=S.people[id],me=S.me.id;
+  const run=(fn,done)=>()=>{closeSheet();act(fn,done);};
+  openSheet(nameOf(id),()=>h("div",{class:"sheet-body"},
+    h("p",{class:"sub"},"아이디 "+idOf(p.email)),
+    h("div",{class:"btn-col"},
+      h("button",{class:"btn",type:"button",onclick:run(()=>call("mgr_member",{p_user:id,p_role:p.role==="manager"?"staff":"manager",p_active:p.active}),p.role==="manager"?"직원으로 바꿨어요.":"관리자로 지정했어요.")},p.role==="manager"?"직원으로 변경":"관리자로 지정"),
+      id!==me?h("button",{class:"btn",type:"button",onclick:run(()=>call("mgr_member",{p_user:id,p_role:p.role,p_active:!p.active}),p.active?"사용을 중지했어요.":"다시 쓸 수 있게 했어요.")},p.active?"사용 중지":"다시 사용"):null,
+      h("button",{class:"btn",type:"button",onclick:()=>resetPwSheet(id)},"비밀번호 초기화"))));
+}
 function viewMSettings(){
-  const s=S.settings,out=banners();
-  if(!ui.mset) ui.mset={company:s.company_name||"",retention:s.retention||"",code:s.invite_code||"",radius:String(s.office_radius||200)};
-  const d=ui.mset;
+  const s=S.settings,out=banners(),today=todayKey();
   const url=location.origin+location.pathname;
   /* The link opens the sign-up form with the code already filled in. */
   const invite="출퇴근 앱 가입: "+url+"#join-"+encodeURIComponent(s.invite_code)+"\n초대 코드: "+s.invite_code;
   out.push(h("section",{class:"sec"},h("h2",null,"직원 초대"),
-    h("p",{class:"code"},s.invite_code),
-    h("div",{class:"btn-row"},h("button",{class:"btn small",type:"button",onclick:()=>{
-      if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(invite).then(()=>toast("복사했어요."),()=>toast("복사하지 못했어요."));
-      else toast("복사하지 못했어요.");
-    }},"초대 링크 복사"))));
+    h("div",{class:"sec-head"},h("p",{class:"code"},s.invite_code),
+      h("button",{class:"btn small",type:"button",onclick:()=>{
+        if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(invite).then(()=>toast("복사했어요."),()=>toast("복사하지 못했어요."));
+        else toast("복사하지 못했어요.");
+      }},"초대 링크 복사"))));
 
-  const err=h("p",{class:"err",role:"alert"});
-  /* Said only while the retention period is actually being changed. */
-  const retIn=bindInput(h("input",{type:"text",id:"ms-ret",maxlength:"100",placeholder:"예: 수집일로부터 1년",value:d.retention}),d,"retention");
-  const retNote=h("p",{class:"note",hidden:!(s.retention&&d.retention.trim()!==s.retention)},"저장하면 모든 직원이 안내를 다시 확인해요.");
-  retIn.addEventListener("input",()=>{retNote.hidden=!(s.retention&&retIn.value.trim()!==s.retention);});
-  out.push(h("section",{class:"sec"},h("h2",null,"회사 설정"),
-    h("div",{class:"fields"},
-      field("회사명",bindInput(h("input",{type:"text",id:"ms-company",maxlength:"60",value:d.company}),d,"company")),
-      field("위치 기록 보관 기간",retIn),
-      field("초대 코드 (6~20자)",bindInput(h("input",{type:"text",id:"ms-code",maxlength:"20",autocapitalize:"characters",autocomplete:"off",value:d.code}),d,"code")),
-      field("본사로 보는 반경 (m)",bindInput(h("input",{type:"number",id:"ms-radius",min:"30",max:"5000",inputmode:"numeric",value:d.radius}),d,"radius"))),
-    retNote,
-    err,
-    h("div",{class:"btn-row"},h("button",{class:"btn primary",type:"button",onclick:()=>{
-      const radius=parseInt(d.radius,10);
-      if(!d.company.trim()||!d.retention.trim()){err.textContent=ERR.need_fields;return;}
-      if(!(radius>=30&&radius<=5000)){err.textContent=ERR.bad_radius;return;}
-      act(async()=>{
-        await call("mgr_settings",{p_company:d.company,p_code:d.code,p_retention:d.retention,p_radius:radius});
-        ui.mset=null;
-      },"설정을 저장했어요.");
-    }},"설정 저장"))));
+  const next=Object.keys(S.off).sort().find(k=>k>=today&&!isWeekend(k));
+  out.push(h("section",{class:"sec"},h("h2",null,"회사"),
+    h("div",{class:"sets"},
+      setRow("회사 설정",s.company_name,"변경",companySheet,"위치 기록 보관 "+s.retention+", 본사 반경 "+s.office_radius+"m"),
+      setRow("본사 위치",s.office_lat!=null?"등록됨":"등록 안 됨","변경",officeSheet),
+      setRow("휴무일",next?"다음 "+fmtDay(next)+" "+S.off[next].name:"등록된 날 없음","관리",daysOffSheet))));
 
-  const office=s.office_lat!=null;
-  out.push(h("section",{class:"sec"},h("h2",null,"본사 위치"),
-    office?null:h("p",{class:"sub"},"등록하면 기록에 본사와의 거리가 표시돼요."),
-    h("div",{class:"btn-row"},
-      h("button",{class:"btn small primary",type:"button",disabled:ui.busy==="office",onclick:async()=>{
-        ui.busy="office";renderAll();
-        let pos=null;
-        try{pos=await getPosition();}catch(e){ui.busy=null;renderAll();toast(geoErrText((e&&e.code)||2));return;}
-        ui.busy=null;
-        act(()=>call("mgr_office",{p_lat:pos.lat,p_lng:pos.lng}),"본사로 등록했어요. 오차 약 "+fmtDist(pos.acc));
-      }},ui.busy==="office"?"위치 확인 중":"지금 있는 곳을 본사로 등록"),
-      office?mapA(s.office_lat,s.office_lng,"본사","지도에서 보기","btn small"):null,
-      office?h("button",{class:"btn small",type:"button",onclick:()=>act(()=>call("mgr_office",{p_lat:null,p_lng:null}),"본사 위치를 지웠어요.")},"지우기"):null)));
-
-  const ids=mgrIds(true),me=S.me.id;
+  const ids=mgrIds(true);
   out.push(h("section",{class:"sec"},h("h2",null,"직원 "+ids.length+"명"),h("div",{class:"rows"},ids.map(id=>{
     const p=S.people[id];
     const agreed=p.consent_at&&p.consent_version===s.consent_version;
     const answered=p.consent_version===s.consent_version;
-    const row=h("div",{class:"row"},
-      h("div",{class:"row-head"},nameTag(id),p.role==="manager"?chip("관리자","ink"):chip("직원","idle")),
+    return h("div",{class:"row"},
+      h("div",{class:"row-head"},nameTag(id),
+        h("span",{class:"row-end"},p.role==="manager"?chip("관리자","ink"):chip("직원","idle"),
+          h("button",{class:"btn small",type:"button","aria-label":nameOf(id)+" 관리",onclick:()=>memberSheet(id)},"관리"))),
       h("p",{class:"sub"},"아이디 "+idOf(p.email)+", 위치 "+(agreed?"동의":answered?"미동의 (앱 미사용)":"미응답")));
-    row.append(h("div",{class:"btn-row"},
-      h("button",{class:"btn small",type:"button",onclick:()=>act(()=>call("mgr_member",{p_user:id,p_role:p.role==="manager"?"staff":"manager",p_active:p.active}),p.role==="manager"?"직원으로 바꿨어요.":"관리자로 지정했어요.")},p.role==="manager"?"직원으로 변경":"관리자로 지정"),
-      id!==me?h("button",{class:"btn small",type:"button",onclick:()=>act(()=>call("mgr_member",{p_user:id,p_role:p.role,p_active:!p.active}),p.active?"사용을 중지했어요.":"다시 쓸 수 있게 했어요.")},p.active?"사용 중지":"다시 사용"):null,
-      h("button",{class:"btn small",type:"button",onclick:()=>resetPwSheet(id)},"비밀번호 초기화")));
-    return row;
   }))));
   return out;
 }
@@ -1506,13 +1668,17 @@ function renderTabs(){
   let tabs;
   if(isMgrView()){
     const p=pendingItems(),n=p.L.length+p.R.length+p.C.length;
-    tabs=[["m-today","현황"],["m-records","기록"],["m-requests",n?"요청 "+n:"요청"],["m-settings","설정"]];
+    tabs=[["m-today","현황"],["m-records","통계"],["m-requests",n?"요청 "+n:"요청"],["m-settings","설정"]];
   } else {
     const n=myNotices().length;
     tabs=[["today",n?"오늘 "+n:"오늘"],["leave","휴가"],["team","동료"],["me","내 정보"]];
   }
   tabsEl.replaceChildren.apply(tabsEl,tabs.map(t=>
-    h("button",{type:"button","aria-current":ui.view===t[0]?"page":null,onclick:()=>go(t[0])},t[1])));
+    h("button",{type:"button","aria-current":ui.view===t[0]?"page":null,onclick:()=>{
+      /* The tab itself always opens the list of everyone, not the person looked at last. */
+      if(t[0]==="m-records") ui.mPerson=null;
+      go(t[0]);
+    }},t[1])));
 }
 function renderAll(){
   const app=S.phase==="app";

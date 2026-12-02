@@ -95,6 +95,12 @@ main{flex:1;min-height:0;overflow-y:auto;padding:8px 16px 28px;display:flex;flex
 .stampbtn:disabled{opacity:.55}
 .stampbtn.small-text{font-size:22px}
 .done{background:var(--card);border:1px solid var(--rule);border-radius:6px;padding:12px 14px;font-size:15px}
+/* a clock-out that was never pressed: the one thing asked for is the time */
+.fixnow{background:var(--card);border:1px solid var(--bad);border-radius:6px;padding:12px 14px;display:flex;flex-direction:column;gap:6px}
+.fixnow h2{font-size:16px;font-weight:600;line-height:1.4}
+.fixnow-row{display:flex;align-items:flex-end;gap:10px;margin-top:2px}
+.fixnow-row .field{flex:1}
+.fixnow-row .btn{min-height:44px}
 
 /* forms */
 .fields{display:flex;flex-direction:column;gap:12px}
@@ -119,6 +125,11 @@ textarea{resize:vertical;min-height:72px}
 .btn-row.end{justify-content:flex-end}
 .btn-quiet{background:none;border:0;color:var(--stamp);text-decoration:underline;text-underline-offset:3px;padding:6px 2px;font-size:14.5px}
 .btn-quiet.center{align-self:center}
+.btn-quiet.back{align-self:flex-start;text-decoration:none;padding-left:0}
+.btn-quiet.del{color:var(--ink-soft);flex:none;padding:8px 2px 8px 10px}
+.btn-quiet.del.armed{color:var(--bad);font-weight:600}
+.quiet-row{display:flex;justify-content:center;flex-wrap:wrap;gap:2px 20px}
+.btn-col{display:flex;flex-direction:column;gap:8px}
 
 /* sections and rows */
 .sec{display:flex;flex-direction:column;gap:10px}
@@ -128,6 +139,19 @@ textarea{resize:vertical;min-height:72px}
 .rows{display:flex;flex-direction:column;border-top:1px solid var(--rule)}
 .row{padding:12px 0;border-bottom:1px solid var(--rule);display:flex;flex-direction:column;gap:6px;min-width:0}
 .row-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.row-end{display:inline-flex;align-items:center;gap:8px;flex:none}
+.row.tap{cursor:pointer}
+.p-open{border:0;background:none;padding:0;font:inherit;color:inherit;text-align:left;cursor:pointer}
+.chev{color:var(--ink-soft);font-size:20px;line-height:1}
+/* settings: one line each, the form opens on tap */
+.sets{display:flex;flex-direction:column;border-top:1px solid var(--rule)}
+.set{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--rule);min-width:0}
+.set-main{min-width:0;display:flex;flex-direction:column;gap:1px}
+.set-k{font-size:13px;color:var(--ink-soft)}
+.set-v{overflow-wrap:anywhere}
+.sets h3{font-size:13px;font-weight:600;color:var(--ink-soft);padding:10px 0 4px;border-bottom:1px solid var(--rule)}
+.off-add{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:8px;align-items:end}
+.off-add .btn{min-height:44px}
 .row.rec{display:grid;grid-template-columns:62px minmax(0,1fr) auto;gap:4px 10px;align-items:start}
 .rec-date{font-size:14px;color:var(--ink-soft);font-variant-numeric:tabular-nums;padding-top:1px}
 .rec-times{display:flex;flex-direction:column;gap:2px;min-width:0}
@@ -164,6 +188,7 @@ dl{margin:0}
 /* manager */
 .stepper{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .stepper-label{font-family:var(--font-display);font-size:19px;text-align:center}
+.stepper-label small{display:block;font-family:var(--font-body);font-size:13px;line-height:1.3;color:var(--bad)}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(64px,1fr));border:1px solid var(--rule);border-radius:6px;background:var(--card)}
 .stat{padding:10px 6px;text-align:center;min-width:0}
 .stat + .stat{border-left:1px dashed var(--rule)}
@@ -189,7 +214,9 @@ dl{margin:0}
 .cal-day{display:flex;flex-direction:column;align-items:stretch;gap:2px;width:100%;min-height:60px;padding:3px 2px;border:0;background:none;color:inherit;font:inherit;text-align:left}
 button.cal-day{cursor:pointer}
 .cal-num{font-size:12.5px;line-height:18px;padding:0 4px;align-self:flex-start}
+.cal-num.off{color:var(--bad)}
 .cal td.cal-today .cal-num{background:var(--stamp-fill);color:var(--on-stamp);border-radius:9px}
+.cal-hol{font-size:10.5px;line-height:13px;color:var(--bad);padding:0 3px;max-height:26px;overflow:hidden;word-break:break-all}
 .cal-name{font-size:11.5px;line-height:15px;white-space:nowrap;overflow:hidden;text-overflow:clip;padding:0 3px;border-radius:3px;background:var(--rule)}
 .cal-name.mine{background:var(--stamp-fill);color:var(--on-stamp)}
 .cal-name.wait{background:none;box-shadow:inset 0 0 0 1px var(--wait);color:var(--wait)}
@@ -201,7 +228,6 @@ button.cal-day{cursor:pointer}
 .sum thead th{font-size:12.5px;color:var(--ink-soft);font-weight:500;padding:4px;white-space:nowrap}
 .sum .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .sum td.bad{color:var(--bad);font-weight:600}
-.sum tr.on th,.sum tr.on td{background:var(--card)}
 .sum-name{border:0;background:none;padding:0;font:inherit;font-weight:600;color:inherit;text-align:left;cursor:pointer;text-decoration:underline;text-decoration-color:var(--rule);text-underline-offset:3px}
 details>summary{cursor:pointer;color:var(--ink-soft);font-size:14.5px;padding:4px 0}
 details[open]>summary{margin-bottom:6px}
@@ -243,7 +269,7 @@ details[open]>summary{margin-bottom:6px}
   <div id="toast" role="status" aria-live="polite"></div>
 </div>
 <script src="vendor/supabase.js"></script>
-<script src="config.js?v=2026120205"></script>
-<script src="app.js?v=2026120205"></script>
+<script src="config.js?v=2026120206"></script>
+<script src="app.js?v=2026120206"></script>
 </body>
 </html>
