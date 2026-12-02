@@ -3,7 +3,7 @@
 
 /* ---------- constants ---------- */
 const CFG=window.APP_CONFIG||{};
-const VERSION="2026.12.02-2";
+const VERSION="2026.12.02-3";
 /* People sign in with an id. The auth server wants an email-shaped name, so an id is kept
    as id@ID_DOMAIN; no mail is ever sent there. Accounts made earlier with a real email
    keep working: anything typed with an @ is used as it is. */
@@ -256,10 +256,12 @@ function placeText(e){
   else base="위치 기록됨";
   return e.place?base+", "+e.place:base;
 }
+/* Naver Map, on a phone or a PC. The pin is named for the record, not the person: the map
+   service needs the place, not whose it is. */
+const mapUrl=(lat,lng,title)=>"https://map.naver.com/?lng="+lng+"&lat="+lat+"&title="+encodeURIComponent(title);
 function mapLink(e,label){
   if(!e||e.lat==null||e.lng==null) return null;
-  return h("a",{href:"https://map.kakao.com/link/map/"+encodeURIComponent(label)+","+e.lat+","+e.lng,
-    target:"_blank",rel:"noopener"},"지도");
+  return h("a",{href:mapUrl(e.lat,e.lng,label),target:"_blank",rel:"noopener"},"지도");
 }
 function pendingItems(){
   const L=[],R=[],C=[];
@@ -615,25 +617,25 @@ function slot(label,e,k,tilt,fresh){
     h("p",{class:"slot-meta"},e?placeText(e):"아직 없어요"),
     e&&e.memo?h("p",{class:"slot-memo"},"메모: "+e.memo):null);
 }
-function timeLine(label,e,who){
+function timeLine(label,e){
   return h("p",{class:"tl"},h("span",{class:"tl-k"},label),
     e?h("span",{class:"tl-t"},fmtTime(e.t)):h("span",{class:"tl-t none"},"없음"),
     e?h("span",{class:"tl-p"},placeText(e)):null,
     e&&e.lat!=null&&e.acc>=100?h("span",{class:"sub"},"오차 약 "+fmtDist(e.acc)):null,
-    e?mapLink(e,(who||"")+" "+label):null);
+    e?mapLink(e,label):null);
 }
 /* Someone still at work has no clock-out yet; that is not a missing record. */
-function timeLines(r,k,st,who){
+function timeLines(r,k,st){
   const out=[];
-  if(r.in||r.out||st==="none") out.push(timeLine("출근",r.in,who));
-  if(r.out||st==="noout"||st==="none") out.push(timeLine("퇴근",r.out,who));
+  if(r.in||r.out||st==="none") out.push(timeLine("출근",r.in));
+  if(r.out||st==="noout"||st==="none") out.push(timeLine("퇴근",r.out));
   return out;
 }
 function recRow(id,k,opts){
   const r=dayRec(id,k)||{},st=dayState(id,k),lv=leaveOn(id,k);
   const mid=h("div",{class:"rec-times"});
   if(st==="leave") mid.append(h("p",{class:"tl"},KIND.full));
-  else put(mid,timeLines(r,k,st,nameOf(id)));
+  else put(mid,timeLines(r,k,st));
   if(r.out&&r.out.memo) mid.append(h("p",{class:"rec-memo"},"메모: "+r.out.memo));
   if(lv&&lv.kind!=="full") mid.append(h("p",{class:"rec-memo"},KIND[lv.kind]||"반차"));
   (r.hist||[]).forEach(e=>mid.append(h("p",{class:"rec-hist"},histLine(e))));
@@ -1108,7 +1110,7 @@ function viewMToday(){
   out.push(h("section",{class:"sec"},h("div",{class:"rows"},rows.map(x=>{
     const r=dayRec(x.id,k)||{},lv=leaveOn(x.id,k);
     const row=h("div",{class:"row"},h("div",{class:"row-head"},nameTag(x.id),stateChip(x.st)));
-    if(["leave","na","notyet","future"].indexOf(x.st)<0) put(row,timeLines(r,k,x.st,nameOf(x.id)));
+    if(["leave","na","notyet","future"].indexOf(x.st)<0) put(row,timeLines(r,k,x.st));
     if(r.out&&r.out.memo) row.append(h("p",{class:"rec-memo"},"메모: "+r.out.memo));
     if(lv) row.append(h("p",{class:"sub"},"승인된 "+KIND[lv.kind]));
     row.append(h("div",{class:"btn-row"},h("button",{class:"btn-quiet",type:"button",onclick:()=>{ui.mPerson=x.id;ui.mMonth=k.slice(0,7);go("m-records");}},"이 직원의 기록 보기")));
@@ -1400,7 +1402,7 @@ function viewMSettings(){
         ui.busy=null;
         act(()=>call("mgr_office",{p_lat:pos.lat,p_lng:pos.lng}),"본사로 등록했어요. 오차 약 "+fmtDist(pos.acc));
       }},ui.busy==="office"?"위치 확인 중":"지금 있는 곳을 본사로 등록"),
-      office?h("a",{class:"btn small",href:"https://map.kakao.com/link/map/"+encodeURIComponent("본사")+","+s.office_lat+","+s.office_lng,target:"_blank",rel:"noopener"},"지도에서 보기"):null,
+      office?h("a",{class:"btn small",href:mapUrl(s.office_lat,s.office_lng,"본사"),target:"_blank",rel:"noopener"},"지도에서 보기"):null,
       office?h("button",{class:"btn small",type:"button",onclick:()=>act(()=>call("mgr_office",{p_lat:null,p_lng:null}),"본사 위치를 지웠어요.")},"지우기"):null)));
 
   const ids=mgrIds(true),me=S.me.id;
