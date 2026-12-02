@@ -3,7 +3,7 @@
 
 /* ---------- constants ---------- */
 const CFG=window.APP_CONFIG||{};
-const VERSION="2026.12.02-1";
+const VERSION="2026.12.02-2";
 /* People sign in with an id. The auth server wants an email-shaped name, so an id is kept
    as id@ID_DOMAIN; no mail is ever sent there. Accounts made earlier with a real email
    keep working: anything typed with an @ is used as it is. */
@@ -1120,6 +1120,138 @@ function viewMToday(){
 }
 
 /* ---------- view: manager, records by person and month ---------- */
+/* One person's month: the days that count, and the totals. A day counts when it is a weekday
+   or has a record, from the person's first day up to today. */
+function monthStats(id,ym){
+  const today=todayKey(),has=new Set(daysWithData(id));
+  const days=monthDays(ym).filter(k=>k<=today&&(!isWeekend(k)||has.has(k))).reverse()
+    .map(k=>({k:k,st:dayState(id,k)})).filter(x=>x.st!=="na"&&!(x.k===today&&x.st==="notyet"));
+  let ms=0,leave=0,noLoc=0;
+  const blind=e=>!!e&&e.src!=="fix"&&e.lat==null;
+  days.forEach(x=>{
+    const r=dayRec(id,x.k),lv=leaveOn(id,x.k);
+    if(r&&r.in&&r.out) ms+=Math.max(0,r.out.t-r.in.t);
+    if(lv) leave+=lv.kind==="full"?1:0.5;
+    if(r&&(blind(r.in)||blind(r.out))) noLoc++;
+  });
+  const cnt=a=>days.filter(x=>a.indexOf(x.st)>=0).length;
+  return {days:days,worked:cnt(["done","working","noout","noin"]),leave:leave,check:cnt(["noout","noin","none"]),ms:ms,noLoc:noLoc,cnt:cnt};
+}
+const fmtHours=ms=>{const m=Math.round(ms/60000);return Math.floor(m/60)+":"+pad(m%60);};
+function monthSummary(ym,pid){
+  const rows=mgrIds(true).map(id=>({id:id,m:monthStats(id,ym)})).filter(x=>S.people[x.id].active||x.m.days.length);
+  const num=(v,bad)=>h("td",{class:"num"+(bad&&v?" bad":"")},String(v));
+  return h("section",{class:"sec"},
+    h("div",{class:"sec-head"},h("h2",null,"월별 요약"),
+      h("button",{class:"btn small",type:"button",disabled:!rows.length,onclick:()=>exportMonth(ym)},"엑셀 내려받기")),
+    h("table",{class:"sum"},
+      h("thead",null,h("tr",null,h("th",{scope:"col"},"이름"),h("th",{scope:"col",class:"num"},"출근일"),h("th",{scope:"col",class:"num"},"근무시간"),
+        h("th",{scope:"col",class:"num"},"휴가"),h("th",{scope:"col",class:"num"},"확인 필요"))),
+      h("tbody",null,rows.map(x=>h("tr",{class:x.id===pid?"on":null},
+        h("th",{scope:"row"},h("button",{class:"sum-name",type:"button",onclick:()=>{ui.mPerson=x.id;renderAll();}},
+          nameOf(x.id)+(S.people[x.id].active?"":" (사용 중지)"))),
+        num(x.m.worked),num(fmtHours(x.m.ms)),num(x.m.leave),num(x.m.check,true))))));
+}
+
+/* ---------- the month as an Excel file: a small .xlsx writer, plain cells in a stored zip ---------- */
+const CRC=(()=>{const t=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++) c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0;}return t;})();
+function crc32(b){let c=0xFFFFFFFF;for(let i=0;i<b.length;i++) c=CRC[(c^b[i])&0xFF]^(c>>>8);return (c^0xFFFFFFFF)>>>0;}
+function zipStore(files,type){
+  const enc=new TextEncoder(),parts=[],central=[];
+  let off=0,csize=0;
+  files.forEach(f=>{
+    const name=enc.encode(f.name),data=enc.encode(f.text),crc=crc32(data),n=data.length;
+    const lh=new DataView(new ArrayBuffer(30));
+    lh.setUint32(0,0x04034b50,true);lh.setUint16(4,20,true);lh.setUint16(6,0x0800,true);lh.setUint16(12,0x21,true);
+    lh.setUint32(14,crc,true);lh.setUint32(18,n,true);lh.setUint32(22,n,true);lh.setUint16(26,name.length,true);
+    parts.push(new Uint8Array(lh.buffer),name,data);
+    const ch=new DataView(new ArrayBuffer(46));
+    ch.setUint32(0,0x02014b50,true);ch.setUint16(4,20,true);ch.setUint16(6,20,true);ch.setUint16(8,0x0800,true);ch.setUint16(14,0x21,true);
+    ch.setUint32(16,crc,true);ch.setUint32(20,n,true);ch.setUint32(24,n,true);ch.setUint16(28,name.length,true);ch.setUint32(42,off,true);
+    central.push(new Uint8Array(ch.buffer),name);
+    off+=30+name.length+n;csize+=46+name.length;
+  });
+  const end=new DataView(new ArrayBuffer(22));
+  end.setUint32(0,0x06054b50,true);end.setUint16(8,files.length,true);end.setUint16(10,files.length,true);
+  end.setUint32(12,csize,true);end.setUint32(16,off,true);
+  return new Blob(parts.concat(central,[new Uint8Array(end.buffer)]),{type:type});
+}
+/* sheets: [{name, widths:[..], rows:[[..]]}]; the first row of each sheet is its header */
+function xlsxBlob(sheets){
+  const esc=v=>String(v).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+  const col=i=>{let n=i+1,t="";while(n>0){t=String.fromCharCode(65+(n-1)%26)+t;n=Math.floor((n-1)/26);}return t;};
+  const X='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',M="http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+    R="http://schemas.openxmlformats.org/officeDocument/2006/relationships",P="http://schemas.openxmlformats.org/package/2006/relationships",
+    T="application/vnd.openxmlformats-officedocument.spreadsheetml.";
+  const sheetXml=sh=>X+'<worksheet xmlns="'+M+'"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
+    +'<cols>'+sh.widths.map((w,i)=>'<col min="'+(i+1)+'" max="'+(i+1)+'" width="'+w+'" customWidth="1"/>').join("")+'</cols><sheetData>'
+    +sh.rows.map((row,r)=>'<row r="'+(r+1)+'">'+row.map((v,c)=>{
+        const ref=col(c)+(r+1),st=r===0?' s="1"':"";
+        if(v===""||v==null) return "";
+        return typeof v==="number"&&isFinite(v)?'<c r="'+ref+'"'+st+'><v>'+v+'</v></c>'
+          :'<c r="'+ref+'"'+st+' t="inlineStr"><is><t xml:space="preserve">'+esc(v)+'</t></is></c>';
+      }).join("")+'</row>').join("")
+    +'</sheetData></worksheet>';
+  const files=[
+    {name:"[Content_Types].xml",text:X+'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="'+T+'sheet.main+xml"/>'
+      +sheets.map((_,i)=>'<Override PartName="/xl/worksheets/sheet'+(i+1)+'.xml" ContentType="'+T+'worksheet+xml"/>').join("")
+      +'<Override PartName="/xl/styles.xml" ContentType="'+T+'styles+xml"/></Types>'},
+    {name:"_rels/.rels",text:X+'<Relationships xmlns="'+P+'"><Relationship Id="rId1" Type="'+R+'/officeDocument" Target="xl/workbook.xml"/></Relationships>'},
+    {name:"xl/workbook.xml",text:X+'<workbook xmlns="'+M+'" xmlns:r="'+R+'"><bookViews><workbookView/></bookViews><sheets>'
+      +sheets.map((sh,i)=>'<sheet name="'+esc(sh.name)+'" sheetId="'+(i+1)+'" r:id="rId'+(i+1)+'"/>').join("")+'</sheets></workbook>'},
+    {name:"xl/_rels/workbook.xml.rels",text:X+'<Relationships xmlns="'+P+'">'
+      +sheets.map((_,i)=>'<Relationship Id="rId'+(i+1)+'" Type="'+R+'/worksheet" Target="worksheets/sheet'+(i+1)+'.xml"/>').join("")
+      +'<Relationship Id="rId'+(sheets.length+1)+'" Type="'+R+'/styles" Target="styles.xml"/></Relationships>'},
+    {name:"xl/styles.xml",text:X+'<styleSheet xmlns="'+M+'"><fonts count="2"><font><sz val="11"/><name val="맑은 고딕"/></font><font><b/><sz val="11"/><name val="맑은 고딕"/></font></fonts>'
+      +'<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
+      +'<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+      +'<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+      +'<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>'
+      +'<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'}
+  ].concat(sheets.map((sh,i)=>({name:"xl/worksheets/sheet"+(i+1)+".xml",text:sheetXml(sh)})));
+  return zipStore(files,T+"sheet");
+}
+/* The file holds times, distance from the office and the place people typed. It leaves out
+   coordinates: a file that leaves the app should not carry more than the month's books need. */
+function exportMonth(ym){
+  const first=ym+"-01",last=monthDays(ym).pop(),hrs=ms=>Math.round(ms/36000)/100;
+  const word={done:"정상",working:"근무 중",noout:"퇴근 미기록",noin:"출근 미기록",none:"기록 없음",leave:"휴가"};
+  const clock=(e,k)=>!e?"":(kstDay(e.t)!==k?"다음 날 ":"")+fmtTime(e.t);
+  const sum=[["이름","아이디","출근일","근무시간(시간)","휴가(일)","퇴근 미기록","출근 미기록","기록 없음","위치 미확인"]];
+  const daily=[["이름","날짜","요일","상태","출근","출근 위치","퇴근","퇴근 위치","근무시간(시간)","메모"]];
+  const leaves=[["이름","종류","시작","끝"]];
+  mgrIds(true).forEach(id=>{
+    const m=monthStats(id,ym),name=nameOf(id);
+    if(!S.people[id].active&&!m.days.length) return;
+    sum.push([name,idOf(S.people[id].email),m.worked,hrs(m.ms),m.leave,m.cnt(["noout"]),m.cnt(["noin"]),m.cnt(["none"]),m.noLoc]);
+    m.days.slice().reverse().forEach(x=>{
+      const r=dayRec(id,x.k)||{},lv=leaveOn(id,x.k);
+      daily.push([name,x.k,WD[parseDay(x.k).getDay()],(word[x.st]||"")+(lv&&lv.kind!=="full"?" ("+KIND[lv.kind]+")":""),
+        clock(r.in,x.k),placeText(r.in),clock(r.out,x.k),placeText(r.out),r.in&&r.out?hrs(r.out.t-r.in.t):"",r.out?r.out.memo:""]);
+    });
+    leavesOf(id).filter(l=>l.status==="approved"&&l.from<=last&&l.to>=first).sort((a,b)=>a.from<b.from?-1:1)
+      .forEach(l=>leaves.push([name,KIND[l.kind],l.from,l.to]));
+  });
+  const blob=xlsxBlob([{name:"요약",widths:[14,16,9,15,10,12,12,11,12],rows:sum},
+    {name:"일별 기록",widths:[14,12,6,18,12,30,12,30,15,36],rows:daily},
+    {name:"휴가",widths:[14,12,12,12],rows:leaves}]);
+  const fileName="출퇴근_"+ym+".xlsx";
+  /* On a phone the share sheet is where a file goes (save, mail, messenger); elsewhere it downloads. */
+  try{
+    const file=new File([blob],fileName,{type:blob.type});
+    if(window.matchMedia&&matchMedia("(pointer:coarse)").matches&&navigator.canShare&&navigator.canShare({files:[file]})){
+      navigator.share({files:[file],title:fileName}).catch(e=>{if(!e||e.name!=="AbortError") saveBlob(blob,fileName);});
+      return;
+    }
+  }catch(e){}
+  saveBlob(blob,fileName);
+}
+function saveBlob(blob,name){
+  const a=document.createElement("a"),u=URL.createObjectURL(blob);
+  a.href=u;a.download=name;a.style.display="none";
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(u),60000);
+}
 function monthDays(ym){
   const a=ym.split("-").map(Number),out=[],d=new Date(a[0],a[1]-1,1);
   while(d.getMonth()===a[1]-1){out.push(dayKey(d));d.setDate(d.getDate()+1);}
@@ -1140,19 +1272,16 @@ function viewMRecords(){
   const sel=selectEl("m-person",ids.map(id=>[id,nameOf(id)+(S.people[id].active?"":" (사용 중지)")]),pid);
   sel.addEventListener("change",()=>{ui.mPerson=sel.value;renderAll();});
   const a=ym.split("-").map(Number);
-  out.push(h("div",{class:"fields"},field("직원",sel),
-    h("div",{class:"stepper"},
-      h("button",{class:"btn small",type:"button",onclick:()=>showMonth(shiftMonth(ym,-1))},"이전 달"),
-      h("p",{class:"stepper-label"},a[0]+"년 "+a[1]+"월"),
-      h("button",{class:"btn small",type:"button",disabled:ym>=cur,onclick:()=>showMonth(shiftMonth(ym,1))},"다음 달"))));
-  const has=new Set(daysWithData(pid));
-  const days=monthDays(ym).filter(k=>k<=today&&(!isWeekend(k)||has.has(k))).reverse()
-    .map(k=>({k:k,st:dayState(pid,k)})).filter(x=>x.st!=="na"&&!(x.k===today&&x.st==="notyet"));
-  const cnt=s=>days.filter(x=>s.indexOf(x.st)>=0).length;
-  const sec=h("section",{class:"sec"});
+  out.push(h("div",{class:"stepper"},
+    h("button",{class:"btn small",type:"button",onclick:()=>showMonth(shiftMonth(ym,-1))},"이전 달"),
+    h("p",{class:"stepper-label"},a[0]+"년 "+a[1]+"월"),
+    h("button",{class:"btn small",type:"button",disabled:ym>=cur,onclick:()=>showMonth(shiftMonth(ym,1))},"다음 달")));
+  out.push(monthSummary(ym,pid));
+  const m=monthStats(pid,ym),days=m.days;
+  const sec=h("section",{class:"sec"},h("h2",null,"직원별 기록"),h("div",{class:"fields"},field("직원",sel)));
   if(!days.length) sec.append(h("p",{class:"empty"},"이 달에는 기록이 없어요."));
   else{
-    sec.append(h("div",{class:"stats"},stat(cnt(["done","working","noout","noin"]),"출근한 날"),stat(cnt(["leave"]),"휴가"),stat(cnt(["noout","noin","none"]),"확인 필요")));
+    sec.append(h("div",{class:"stats"},stat(m.worked,"출근한 날"),stat(fmtHours(m.ms),"근무시간"),stat(m.leave,"휴가"),stat(m.check,"확인 필요")));
     sec.append(h("div",{class:"rows"},days.map(x=>recRow(pid,x.k))));
   }
   out.push(sec);
