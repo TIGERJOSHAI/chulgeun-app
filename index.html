@@ -187,6 +187,18 @@ dl{margin:0}
 .chip.rest::before{height:3px;border-radius:2px}
 
 /* manager */
+/* numbers: which kind of period, then which one */
+.modes{display:grid;grid-template-columns:repeat(5,1fr);border:1px solid var(--ink);border-radius:8px;overflow:hidden;flex:none}
+.modes button{border:0;border-left:1px solid var(--rule);border-radius:0;background:none;padding:8px 0;font-size:15px}
+.modes button:first-child{border-left:0}
+.modes button[aria-pressed="true"]{background:var(--ink);color:var(--paper)}
+.st-range{display:flex;align-items:center;gap:6px}
+.st-range input{flex:1;min-width:0;padding-left:8px;padding-right:6px}
+.st-range .btn{flex:none;min-height:44px}
+.need{color:var(--bad);font-size:15px}
+.need b{font-weight:700}
+.cap{font-size:13px;color:var(--ink-soft)}
+.rec-h{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
 .stepper{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .stepper-label{font-family:var(--font-display);font-size:19px;text-align:center}
 .stepper-label small{display:block;font-family:var(--font-body);font-size:13px;line-height:1.3;color:var(--bad)}
@@ -270,7 +282,7 @@ details[open]>summary{margin-bottom:6px}
   <div id="toast" role="status" aria-live="polite"></div>
 </div>
 <script src="vendor/supabase.js"></script>
-<script src="config.js?v=2026120207"></script>
-<script src="app.js?v=2026120207"></script>
+<script src="config.js?v=2026120801"></script>
+<script src="app.js?v=2026120801"></script>
 </body>
 </html>

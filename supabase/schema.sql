@@ -708,6 +708,46 @@ begin
   ), '[]'::jsonb);
 end $$;
 
+-- ---------------------------------------------------------------- numbers
+
+-- The bare facts the numbers are worked out from, over any period: who clocked in and out
+-- when, and approved leave. A manager gets everyone; anyone else only their own. Never
+-- coordinates. With p_detail (for the file a manager downloads) each day also carries what
+-- the day's line in the books shows: distance from the office, the place typed, the memo.
+create or replace function public.stats_days(p_from date, p_to date, p_detail boolean default false) returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare me public.profiles; mgr boolean;
+begin
+  me := public._me();
+  if p_from is null or p_to is null or p_to < p_from or p_to - p_from > 400 then raise exception 'bad_dates'; end if;
+  mgr := me.role = 'manager';
+  return jsonb_build_object(
+    'from', p_from, 'to', p_to,
+    -- first: the day a person's records begin. Working days before it are not days to check.
+    'people', coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'active', p.active,
+                 'first', least((select min(a.day) from public.attendance a
+                                  where a.user_id = p.id and (a.in_at is not null or a.out_at is not null)),
+                                (select min(l.from_day) from public.leaves l
+                                  where l.user_id = p.id and l.status = 'approved'))) order by p.name)
+               from public.profiles p where mgr or p.id = me.id), '[]'::jsonb),
+    'days', coalesce((select jsonb_agg(
+                 jsonb_build_object('u', a.user_id, 'd', a.day, 'i', a.in_at, 'o', a.out_at,
+                   -- nl: clocked by the person, and the phone could not say where
+                   'nl', coalesce((a.in_at is not null and a.in_src <> 'fix' and a.in_lat is null)
+                               or (a.out_at is not null and a.out_src <> 'fix' and a.out_lat is null), false))
+                 || case when coalesce(p_detail, false) then jsonb_build_object(
+                      'is', a.in_src, 'ig', a.in_lat is not null, 'id', a.in_dist, 'ip', a.in_place,
+                      'os', a.out_src, 'og', a.out_lat is not null, 'od', a.out_dist, 'op', a.out_place, 'm', a.memo)
+                    else '{}'::jsonb end
+                 order by a.day)
+               from public.attendance a
+               where a.day between p_from and p_to and (mgr or a.user_id = me.id)), '[]'::jsonb),
+    'leaves', coalesce((select jsonb_agg(jsonb_build_object('u', l.user_id, 'k', l.kind, 'f', l.from_day, 't', l.to_day) order by l.from_day)
+               from public.leaves l
+               where l.status = 'approved' and l.from_day <= p_to and l.to_day >= p_from
+                 and (mgr or l.user_id = me.id)), '[]'::jsonb));
+end $$;
+
 -- ---------------------------------------------------------------- days off
 
 -- Everyone who uses the app gets the list: it decides which days count as working days.
@@ -761,6 +801,7 @@ grant execute on function
   public.leave_ask_withdraw(uuid),
   public.leave_calendar(date, date),
   public.days_off_list(),
+  public.stats_days(date, date, boolean),
   public.fix_request(date, text, time, text, text),
   public.mark_seen(),
   public.set_name(text),

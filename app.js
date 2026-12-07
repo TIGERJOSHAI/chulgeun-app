@@ -3,7 +3,7 @@
 
 /* ---------- constants ---------- */
 const CFG=window.APP_CONFIG||{};
-const VERSION="2026.12.02-7";
+const VERSION="2026.12.08-1";
 /* People sign in with an id. The auth server wants an email-shaped name, so an id is kept
    as id@ID_DOMAIN; no mail is ever sent there. Accounts made earlier with a real email
    keep working: anything typed with an @ is used as it is. */
@@ -14,7 +14,7 @@ const idOf=email=>{
   const t=String(email||""),tail="@"+ID_DOMAIN;
   return ID_DOMAIN&&t.length>tail.length&&t.slice(-tail.length).toLowerCase()===tail.toLowerCase()?t.slice(0,-tail.length):t;
 };
-const VIEWS=["today","leave","team","me","m-today","m-records","m-requests","m-settings"];
+const VIEWS=["today","leave","team","stats","me","m-today","m-records","m-requests","m-settings"];
 const WD=["일","월","화","수","목","금","토"];
 const KIND={full:"연차",am:"오전 반차",pm:"오후 반차"};
 const STATE={working:["근무 중","ok"],done:["퇴근","ink"],notyet:["출근 전","idle"],leave:["휴가","rest"],
@@ -122,9 +122,9 @@ function authErrText(e){
 
 /* ---------- state ---------- */
 const S={phase:"boot",session:null,me:null,settings:{},today:null,team:[],names:{},people:{},
-  rec:{},hist:{},isMgr:false,loadedFrom:null,mgrFrom:null,offline:false,off:{},offAt:0};
+  rec:{},hist:{},isMgr:false,loadedFrom:null,offline:false,off:{},offAt:0};
 const ui={view:"today",place:"",memo:"",busy:null,geoErr:null,justStamped:null,leaveForm:null,
-  mDay:null,mPerson:null,mMonth:null,authMode:"login",auth:{name:"",id:"",password:"",password2:"",code:""},
+  mDay:null,mPerson:null,st:{mode:"month",at:null,from:"",to:""},exporting:false,authMode:"login",auth:{name:"",id:"",password:"",password2:"",code:""},
   authErr:"",authBusy:false,pendingJoin:null,setup:null,withdrawArmed:false,noteOpen:false,missTime:""};
 (function(){const v=(location.hash||"").slice(1);if(VIEWS.indexOf(v)>=0) ui.view=v;})();
 const todayKey=()=>S.today||kstDay(Date.now());
@@ -214,23 +214,28 @@ function firstDay(id){
   if(d&&l) return d<l?d:l;
   return d||l||null;
 }
-function dayState(id,k){
-  const r=dayRec(id,k),today=todayKey();
-  if(r&&r.in&&r.out) return "done";
-  if(r&&r.in){
+/* What a day amounts to, from its bare facts. The first day and a waiting clock-out request are
+   looked up only when the answer turns on them. */
+function stateOf(hasIn,hasOut,inAt,fullLeave,k,first,pendOut){
+  const today=todayKey();
+  if(hasIn&&hasOut) return "done";
+  if(hasIn){
     if(k===today) return "working";
     /* still inside a shift that started yesterday */
-    if(smallHours()&&openYesterday(id)===k&&!pendingOut(id,k)) return "working";
+    if(smallHours()&&k===addDays(today,-1)&&Date.now()-inAt<20*3600*1000&&!pendOut()) return "working";
     return "noout";
   }
-  if(r&&r.out) return "noin";
-  const lv=leaveOn(id,k);
-  if(lv&&lv.kind==="full") return "leave";
+  if(hasOut) return "noin";
+  if(fullLeave) return "leave";
   if(k>today) return "future";
   if(isOff(k)) return "off";
   if(k===today) return "notyet";
-  const f=firstDay(id);
+  const f=first();
   return (f&&f<=k)?"none":"na";
+}
+function dayState(id,k){
+  const r=dayRec(id,k),lv=leaveOn(id,k);
+  return stateOf(!!(r&&r.in),!!(r&&r.out),r&&r.in?r.in.t:0,!!(lv&&lv.kind==="full"),k,()=>firstDay(id),()=>pendingOut(id,k));
 }
 function nameOf(id){return S.names[id]||"이름 미확인";}
 function nameTag(id){
@@ -362,7 +367,7 @@ function refresh(){
     try{
       /* Days off change rarely: asked for at the start, after a manager edits them, and now and then. */
       const needOff=!S.offAt||Date.now()-S.offAt>600000;
-      const got=await Promise.all([call("get_state",S.mgrFrom?{p_from:S.mgrFrom}:{}),
+      const got=await Promise.all([call("get_state",{}),
         needOff?call("days_off_list").catch(()=>null):null]);
       applyState(got[0]);
       if(got[1]){S.off={};got[1].forEach(d=>{S.off[d.day]=d;});S.offAt=Date.now();}
@@ -384,9 +389,10 @@ function routePhase(){
   if(S.phase!=="consent") gate.state="idle";
 }
 function resetState(){
-  S.session=null;S.me=null;S.rec={};S.hist={};S.team=[];S.people={};S.names={};S.isMgr=false;S.mgrFrom=null;S.off={};S.offAt=0;
+  S.session=null;S.me=null;S.rec={};S.hist={};S.team=[];S.people={};S.names={};S.isMgr=false;S.off={};S.offAt=0;
   ui.view="today";ui.pendingJoin=null;ui.setup=null;ui.geoErr=null;ui.busy=null;ui.cool=false;
-  ui.noteOpen=false;ui.missTime="";ui.place="";ui.memo="";ui.mPerson=null;ui.mMonth=null;ui.mDay=null;
+  ui.noteOpen=false;ui.missTime="";ui.place="";ui.memo="";ui.mPerson=null;ui.mDay=null;
+  ui.st={mode:"month",at:null,from:"",to:""};ui.exporting=false;ST.key="";ST.data=null;
   gate.state="idle";gate.code=null;gate.hint=false;gate.run++;
   cal.ym=null;cal.data={};cal.failed={};
   try{if(location.hash) history.replaceState(null,"",location.pathname+location.search);}catch(e){}
@@ -395,7 +401,7 @@ function resetState(){
 async function act(fn,done){
   try{
     await fn();
-    cal.data={};
+    cal.data={};ST.at=0;
     await refresh();
     renderAll();
     if(done) toast(done);
@@ -712,6 +718,7 @@ function recRow(id,k,opts){
   if(lv&&lv.kind!=="full") mid.append(h("p",{class:"rec-memo"},KIND[lv.kind]||"반차"));
   (r.hist||[]).forEach(e=>mid.append(h("p",{class:"rec-hist"},histLine(e))));
   const side=h("div",{class:"rec-side"});
+  if(opts&&opts.ms!=null) side.append(h("b",{class:"rec-h"},fmtHours(opts.ms)));
   if(st!=="done") put(side,stateChip(st));
   if(opts&&opts.fixBtn) side.append(h("button",{class:"btn small",type:"button",onclick:()=>fixSheet(k)},"정정"));
   return h("div",{class:"row rec"},h("div",{class:"rec-date"},fmtDay(k)),mid,side);
@@ -1255,7 +1262,7 @@ function viewMToday(){
   rows.sort((a,b)=>order[a.st]-order[b.st]);
   out.push(h("section",{class:"sec"},h("div",{class:"rows"},rows.map(x=>{
     const r=dayRec(x.id,k)||{},lv=leaveOn(x.id,k);
-    const open=()=>{ui.mPerson=x.id;ui.mMonth=k.slice(0,7);go("m-records");};
+    const open=()=>{ui.mPerson=x.id;ui.st.mode="month";ui.st.at=k.slice(0,7)===today.slice(0,7)?null:k;go("m-records");};
     /* The whole card opens that person's records. The name is the real button, for keyboards and screen readers. */
     const row=h("div",{class:"row tap",onclick:e=>{if(!e.target.closest("a,button")) open();}},
       h("div",{class:"row-head"},h("button",{class:"p-open",type:"button",onclick:open},nameTag(x.id)),
@@ -1270,38 +1277,203 @@ function viewMToday(){
   return out;
 }
 
-/* ---------- view: manager, numbers by month, then one person's days ---------- */
-/* One person's month: the days that count, and the totals. A day counts when it is a weekday
-   or has a record, from the person's first day up to today. */
-function monthStats(id,ym){
-  const today=todayKey(),has=new Set(daysWithData(id));
-  const days=monthDays(ym).filter(k=>k<=today&&(!isOff(k)||has.has(k))).reverse()
-    .map(k=>({k:k,st:dayState(id,k)})).filter(x=>x.st!=="na"&&!(x.k===today&&x.st==="notyet"));
-  let ms=0,leave=0,noLoc=0;
-  const blind=e=>!!e&&e.src!=="fix"&&e.lat==null;
-  days.forEach(x=>{
-    const r=dayRec(id,x.k),lv=leaveOn(id,x.k);
-    if(r&&r.in&&r.out) ms+=Math.max(0,r.out.t-r.in.t);
-    if(lv) leave+=lv.kind==="full"?1:0.5;
-    if(r&&(blind(r.in)||blind(r.out))) noLoc++;
-  });
-  const cnt=a=>days.filter(x=>a.indexOf(x.st)>=0).length;
-  return {days:days,worked:cnt(["done","working","noout","noin"]),leave:leave,check:cnt(["noout","noin","none"]),ms:ms,noLoc:noLoc,cnt:cnt};
-}
+/* ---------- numbers: hours and days over any period ---------- */
+/* Hours worked. A day of six hours or more between clock-in and clock-out has lunch in it, so
+   an hour comes off; a morning-only or afternoon-only day is counted as it stands. */
+const LUNCH_FROM=6*3600000,LUNCH=3600000,WEEK_CAP=52*3600000;
+const netMs=span=>span>=LUNCH_FROM?span-LUNCH:span;
+const LUNCH_NOTE="근무시간은 6시간 이상 근무한 날에서 점심 1시간을 뺀 시간이에요.";
 const fmtHours=ms=>{const m=Math.round(ms/60000);return Math.floor(m/60)+":"+pad(m%60);};
-function monthSummary(ym){
-  const rows=mgrIds(true).map(id=>({id:id,m:monthStats(id,ym)})).filter(x=>S.people[x.id].active||x.m.days.length);
-  const num=(v,bad)=>h("td",{class:"num"+(bad&&v?" bad":"")},String(v));
+
+/* The period on screen: a day, a week (Monday to Sunday), a month, a year, or any two dates.
+   `at` is a day inside the period; none means the period that holds today. */
+const MODES=[["day","일"],["week","주"],["month","월"],["year","연"],["range","기간"]];
+const monthEnd=ym=>{const a=ym.split("-").map(Number);return ym+"-"+pad(new Date(a[0],a[1],0).getDate());};
+function stRange(){
+  const today=todayKey(),st=ui.st,at=st.at||today;
+  const yr=k=>k.slice(0,4)===today.slice(0,4)?"":k.slice(0,4)+"년 ";
+  if(st.mode==="day") return {from:at,to:at,label:yr(at)+fmtDay(at,true),step:"날",file:at};
+  if(st.mode==="week"){
+    const from=addDays(at,-((parseDay(at).getDay()+6)%7)),to=addDays(from,6);
+    return {from:from,to:to,label:yr(from)+fmtDay(from)+" ~ "+fmtDay(to),step:"주",file:from+"_"+to};
+  }
+  if(st.mode==="year"){
+    const y=at.slice(0,4);
+    return {from:y+"-01-01",to:y+"-12-31",label:y+"년",step:"해",file:y};
+  }
+  if(st.mode==="range"){
+    const from=st.from||today.slice(0,8)+"01",to=st.to||today;
+    return {from:from,to:to,label:"",step:"",file:from+"_"+to};
+  }
+  const ym=at.slice(0,7);
+  return {from:ym+"-01",to:monthEnd(ym),label:+ym.slice(0,4)+"년 "+(+ym.slice(5,7))+"월",step:"달",file:ym};
+}
+function stMove(n){
+  const today=todayKey(),st=ui.st,at=st.at||today;
+  if(st.mode==="day") st.at=addDays(at,n);
+  else if(st.mode==="week") st.at=addDays(at,7*n);
+  else if(st.mode==="year") st.at=(+at.slice(0,4)+n)+"-01-01";
+  else st.at=shiftMonth(at.slice(0,7),n)+"-01";
+  /* The period that holds today hangs on no fixed day: it moves along with the date. */
+  if(stRange().to>=today) st.at=null;
+  renderAll();
+}
+
+/* The facts for the period: fetched when a numbers screen first needs them, kept a few minutes,
+   fetched again after anything is changed. What is on screen stays there while it is refreshed. */
+const ST={key:"",data:null,loading:false,failed:false,at:0};
+function indexStats(d){
+  const D={people:{},days:{},leaves:{}};
+  (d.people||[]).forEach(p=>{D.people[p.id]=p;D.days[p.id]={};D.leaves[p.id]=[];});
+  (d.days||[]).forEach(r=>{if(D.days[r.u]) D.days[r.u][r.d]={i:r.i?Date.parse(r.i):null,o:r.o?Date.parse(r.o):null,nl:!!r.nl,raw:r};});
+  (d.leaves||[]).forEach(l=>{if(D.leaves[l.u]) D.leaves[l.u].push(l);});
+  return D;
+}
+function statsData(from,to){
+  const key=from+"|"+to+"|"+S.me.id+"|"+(S.isMgr?"m":"s");
+  if(ST.key===key&&(ST.loading||Date.now()-ST.at<300000)) return ST;
+  if(ST.key!==key) ST.data=null;
+  ST.key=key;ST.failed=false;ST.loading=true;ST.at=Date.now();
+  call("stats_days",{p_from:from,p_to:to}).then(
+    d=>{if(ST.key===key) ST.data=indexStats(d);},
+    ()=>{if(ST.key===key&&!ST.data) ST.failed=true;}
+  ).then(()=>{if(ST.key===key){ST.loading=false;if(S.phase==="app") scheduleRender();}});
+  return ST;
+}
+function stIds(D){
+  const me=S.me.id;
+  return Object.keys(D.people).sort((a,b)=>a===me?-1:b===me?1:D.people[a].name.localeCompare(D.people[b].name,"ko"));
+}
+/* One person's one day. */
+function stDay(D,id,k){
+  const r=D.days[id][k]||null,lv=D.leaves[id].find(l=>l.f<=k&&k<=l.t)||null;
+  const st=stateOf(!!(r&&r.i),!!(r&&r.o),r&&r.i?r.i:0,!!(lv&&lv.k==="full"),k,()=>D.people[id].first,()=>false);
+  const span=r&&r.i&&r.o?Math.max(0,r.o-r.i):0;
+  return {k:k,st:st,i:r?r.i:null,o:r?r.o:null,span:span,ms:netMs(span),lv:lv,nl:!!(r&&r.nl),raw:r?r.raw:null};
+}
+/* One person's period: the days that count, newest first, and the totals. A day counts when it
+   is a working day or has a record, from the person's first day up to today. */
+function stPerson(D,id,from,to){
+  const today=todayKey(),days=[],n={noout:0,noin:0,none:0};
+  let worked=0,full=0,ms=0,leave=0,check=0,noLoc=0;
+  for(let k=from;k<=to&&k<=today;k=addDays(k,1)){
+    if(isOff(k)&&!D.days[id][k]) continue;
+    const d=stDay(D,id,k);
+    if(d.st==="na"||(k===today&&d.st==="notyet")) continue;
+    days.push(d);
+    if(d.st==="done"||d.st==="working"||d.st==="noout"||d.st==="noin") worked++;
+    if(d.st==="done"){full++;ms+=d.ms;}
+    if(d.lv) leave+=d.lv.k==="full"?1:0.5;
+    if(n[d.st]!=null){n[d.st]++;check++;}
+    if(d.nl) noLoc++;
+  }
+  days.reverse();
+  return {days:days,worked:worked,full:full,ms:ms,leave:leave,check:check,n:n,noLoc:noLoc};
+}
+
+/* The period picker, shared by every numbers screen. */
+function stBar(){
+  const st=ui.st,r=stRange(),today=todayKey();
+  const modes=h("div",{class:"modes",role:"group","aria-label":"기간 단위"},MODES.map(m=>
+    h("button",{type:"button","aria-pressed":String(st.mode===m[0]),onclick:()=>{
+      /* Any two dates start from the period that was on screen. */
+      if(m[0]==="range"&&st.mode!=="range"){st.from=r.from;st.to=r.to>today?today:r.to;}
+      st.mode=m[0];renderAll();
+    }},m[1])));
+  if(st.mode==="range"){
+    const f=h("input",{type:"date",id:"st-from","aria-label":"시작일",max:today,value:r.from});
+    const t=h("input",{type:"date",id:"st-to","aria-label":"종료일",max:today,value:r.to});
+    const err=h("p",{class:"err",role:"alert"});
+    return [modes,h("div",{class:"st-range"},f,h("span",{"aria-hidden":"true"},"~"),t,
+      h("button",{class:"btn small primary",type:"button",onclick:()=>{
+        if(!f.value||!t.value||t.value<f.value){err.textContent="시작일과 종료일을 확인해 주세요.";return;}
+        if(parseDay(t.value)-parseDay(f.value)>366*86400000){err.textContent="기간은 1년까지 볼 수 있어요.";return;}
+        st.from=f.value;st.to=t.value;renderAll();
+      }},"조회")),err];
+  }
+  return [modes,h("div",{class:"stepper"},
+    h("button",{class:"btn small",type:"button",onclick:()=>stMove(-1)},"이전 "+r.step),
+    h("p",{class:"stepper-label"},r.label,st.mode==="day"&&S.off[r.from]?h("small",null,S.off[r.from].name):null),
+    h("button",{class:"btn small",type:"button",disabled:r.to>=today,onclick:()=>stMove(1)},"다음 "+r.step))];
+}
+function stWait(sd){
+  if(sd.failed) return h("div",{class:"alert"},h("p",null,"통계를 불러오지 못했어요."),
+    h("div",{class:"btn-row"},h("button",{class:"btn small",type:"button",onclick:()=>{ST.at=0;renderAll();}},"다시 시도")));
+  return h("p",{class:"empty"},"불러오는 중이에요.");
+}
+/* A day in one line: the two times, and the hours they come to. */
+function stDayRow(d){
+  const mid=h("div",{class:"rec-times"});
+  if(d.st==="leave") mid.append(h("p",{class:"tl"},KIND.full));
+  else if(d.i||d.o) mid.append(h("p",{class:"tl"},h("span",{class:"tl-t"},(d.i?fmtTime(d.i):"없음")+" – "+
+    (d.o?(kstDay(d.o)!==d.k?"다음 날 ":"")+fmtTime(d.o):d.st==="working"?"근무 중":"없음"))));
+  if(d.lv&&d.lv.k!=="full") mid.append(h("p",{class:"rec-memo"},KIND[d.lv.k]||"반차"));
+  const side=h("div",{class:"rec-side"});
+  if(d.st==="done") side.append(h("b",{class:"rec-h"},fmtHours(d.ms)));
+  else if(d.st!=="leave"&&d.st!=="working") put(side,stateChip(d.st));
+  return h("div",{class:"row rec"},h("div",{class:"rec-date"},fmtDay(d.k)),mid,side);
+}
+const stNum=(v,bad)=>h("td",{class:"num"+(bad?" bad":"")},String(v));
+const stCol=(t,num)=>h("th",{scope:"col",class:num?"num":null},t);
+/* Everyone over the period, a line each. A name opens that person. */
+function stEveryone(D,r){
+  const mode=ui.st.mode;
+  const who=id=>h("th",{scope:"row"},h("button",{class:"sum-name",type:"button",onclick:()=>{ui.mPerson=id;renderAll();viewEl.scrollTop=0;}},
+    D.people[id].name+(D.people[id].active?"":" (사용 중지)")));
+  let head,rows,over=false;
+  if(mode==="day"){
+    head=[stCol("이름"),stCol("출근",1),stCol("퇴근",1),stCol("근무시간",1)];
+    /* Whoever has a record that day, and everyone active whose records had begun by then. */
+    const began=id=>r.from===todayKey()||(D.people[id].first&&D.people[id].first<=r.from);
+    rows=stIds(D).map(id=>({id:id,d:stDay(D,id,r.from)})).filter(x=>x.d.i||x.d.o||(D.people[x.id].active&&began(x.id)))
+      .map(x=>h("tr",null,who(x.id),stNum(x.d.i?fmtTime(x.d.i):"–"),stNum(x.d.o?fmtTime(x.d.o):"–"),
+        x.d.st==="done"?stNum(fmtHours(x.d.ms)):stNum(STATE[x.d.st]?STATE[x.d.st][0]:"–",x.d.st==="noout"||x.d.st==="noin"||x.d.st==="none")));
+  } else {
+    head=[stCol("이름"),stCol("출근일",1),stCol("근무시간",1),stCol("휴가",1),stCol("확인 필요",1)];
+    rows=stIds(D).map(id=>({id:id,p:stPerson(D,id,r.from,r.to)})).filter(x=>D.people[x.id].active||x.p.days.length).map(x=>{
+      const long=mode==="week"&&x.p.ms>WEEK_CAP;
+      if(long) over=true;
+      return h("tr",null,who(x.id),stNum(x.p.worked),stNum(fmtHours(x.p.ms),long),stNum(x.p.leave),stNum(x.p.check,x.p.check>0));
+    });
+  }
   return h("section",{class:"sec"},
-    h("div",{class:"sec-head"},h("h2",null,"월별 요약"),
-      h("button",{class:"btn small",type:"button",disabled:!rows.length,onclick:()=>exportMonth(ym)},"엑셀 내려받기")),
-    h("table",{class:"sum"},
-      h("thead",null,h("tr",null,h("th",{scope:"col"},"이름"),h("th",{scope:"col",class:"num"},"출근일"),h("th",{scope:"col",class:"num"},"근무시간"),
-        h("th",{scope:"col",class:"num"},"휴가"),h("th",{scope:"col",class:"num"},"확인 필요"))),
-      h("tbody",null,rows.map(x=>h("tr",null,
-        h("th",{scope:"row"},h("button",{class:"sum-name",type:"button",onclick:()=>{ui.mPerson=x.id;renderAll();viewEl.scrollTop=0;}},
-          nameOf(x.id)+(S.people[x.id].active?"":" (사용 중지)"))),
-        num(x.m.worked),num(fmtHours(x.m.ms)),num(x.m.leave),num(x.m.check,true))))));
+    h("div",{class:"sec-head"},h("h2",null,{day:"일별 요약",week:"주별 요약",month:"월별 요약",year:"연별 요약",range:"기간 요약"}[mode]),
+      h("button",{class:"btn small",type:"button",disabled:!rows.length||ui.exporting,onclick:()=>exportStats(r)},ui.exporting?"만드는 중":"엑셀 내려받기")),
+    rows.length?h("table",{class:"sum"},h("thead",null,h("tr",null,head)),h("tbody",null,rows)):h("p",{class:"empty"},"이 기간에는 기록이 없어요."),
+    over?h("p",{class:"need"},"빨간 근무시간은 주 52시간을 넘은 경우예요."):null,
+    h("p",{class:"cap"},LUNCH_NOTE));
+}
+/* One person over the period: the totals, then the days (or, for a year, the months).
+   `detail` is the manager's view: days still loaded in full show their places and history. */
+function stOne(D,id,r,title,detail){
+  const mode=ui.st.mode,today=todayKey(),sec=h("section",{class:"sec"},h("h2",null,title));
+  const line=d=>detail&&S.loadedFrom&&d.k>=S.loadedFrom&&(d.i||d.o||d.st==="none")?recRow(id,d.k,{ms:d.st==="done"?d.ms:null}):stDayRow(d);
+  if(mode==="day"){
+    sec.append(h("div",{class:"rows"},line(stDay(D,id,r.from))));
+    return sec;
+  }
+  const p=stPerson(D,id,r.from,r.to);
+  sec.append(h("div",{class:"stats"},stat(p.worked,"출근한 날"),stat(fmtHours(p.ms),"근무시간"),
+    stat(p.full?fmtHours(p.ms/p.full):"–","하루 평균"),stat(p.leave,"휴가")));
+  if(p.check) sec.append(h("p",{class:"need"},"확인 필요 ",h("b",null,String(p.check)),"일"));
+  if(mode==="week"&&p.ms>WEEK_CAP) sec.append(h("p",{class:"need"},"주 52시간을 넘었어요."));
+  if(!p.days.length){sec.append(h("p",{class:"empty"},"이 기간에는 기록이 없어요."));return sec;}
+  if(mode==="year"){
+    const y=r.from.slice(0,4),rows=[];
+    for(let m=1;m<=12;m++){
+      const ym=y+"-"+pad(m);
+      if(ym+"-01">today) break;
+      const q=stPerson(D,id,ym+"-01",monthEnd(ym));
+      if(!q.days.length) continue;
+      /* A month opens as that month. */
+      rows.push(h("tr",null,h("th",{scope:"row"},h("button",{class:"sum-name",type:"button",onclick:()=>{
+          ui.st.mode="month";ui.st.at=ym===today.slice(0,7)?null:ym+"-01";renderAll();viewEl.scrollTop=0;
+        }},m+"월")),stNum(q.worked),stNum(fmtHours(q.ms)),stNum(q.leave),stNum(q.check,q.check>0)));
+    }
+    sec.append(h("table",{class:"sum"},h("thead",null,h("tr",null,stCol("월"),stCol("출근일",1),stCol("근무시간",1),stCol("휴가",1),stCol("확인 필요",1))),
+      h("tbody",null,rows)));
+  } else sec.append(h("div",{class:"rows"},p.days.map(line)));
+  return sec;
 }
 
 /* ---------- the month as an Excel file: a small .xlsx writer, plain cells in a stored zip ---------- */
@@ -1362,31 +1534,39 @@ function xlsxBlob(sheets){
   ].concat(sheets.map((sh,i)=>({name:"xl/worksheets/sheet"+(i+1)+".xml",text:sheetXml(sh)})));
   return zipStore(files,T+"sheet");
 }
-/* The file holds times, distance from the office and the place people typed. It leaves out
-   coordinates: a file that leaves the app should not carry more than the month's books need. */
-function exportMonth(ym){
-  const first=ym+"-01",last=monthDays(ym).pop(),hrs=ms=>Math.round(ms/36000)/100;
+/* The period on screen as a file. It holds times, hours, distance from the office and the place
+   people typed. It leaves out coordinates: a file that leaves the app should not carry more
+   than the books need. */
+async function exportStats(r){
+  if(ui.exporting) return;
+  ui.exporting=true;renderAll();
+  let D=null;
+  try{D=indexStats(await call("stats_days",{p_from:r.from,p_to:r.to,p_detail:true}));}
+  catch(e){ui.exporting=false;renderAll();toast(errText(e));return;}
+  ui.exporting=false;renderAll();
+  const hrs=ms=>Math.round(ms/36000)/100;
   const word={done:"정상",working:"근무 중",noout:"퇴근 미기록",noin:"출근 미기록",none:"기록 없음",leave:"휴가",off:"휴무"};
-  const clock=(e,k)=>!e?"":(kstDay(e.t)!==k?"다음 날 ":"")+fmtTime(e.t);
+  const clock=(t,k)=>!t?"":(kstDay(t)!==k?"다음 날 ":"")+fmtTime(t);
+  const where=(raw,w)=>placeText({src:raw[w+"s"],lat:raw[w+"g"]?1:null,dist:raw[w+"d"],place:raw[w+"p"]||""});
   const sum=[["이름","아이디","출근일","근무시간(시간)","휴가(일)","퇴근 미기록","출근 미기록","기록 없음","위치 미확인"]];
-  const daily=[["이름","날짜","요일","상태","출근","출근 위치","퇴근","퇴근 위치","근무시간(시간)","메모"]];
+  const daily=[["이름","날짜","요일","상태","출근","출근 위치","퇴근","퇴근 위치","근무시간(시간)","메모","점심 공제(시간)"]];
   const leaves=[["이름","종류","시작","끝"]];
-  mgrIds(true).forEach(id=>{
-    const m=monthStats(id,ym),name=nameOf(id);
-    if(!S.people[id].active&&!m.days.length) return;
-    sum.push([name,idOf(S.people[id].email),m.worked,hrs(m.ms),m.leave,m.cnt(["noout"]),m.cnt(["noin"]),m.cnt(["none"]),m.noLoc]);
-    m.days.slice().reverse().forEach(x=>{
-      const r=dayRec(id,x.k)||{},lv=leaveOn(id,x.k);
-      daily.push([name,x.k,WD[parseDay(x.k).getDay()],(word[x.st]||"")+(lv&&lv.kind!=="full"?" ("+KIND[lv.kind]+")":""),
-        clock(r.in,x.k),placeText(r.in),clock(r.out,x.k),placeText(r.out),r.in&&r.out?hrs(r.out.t-r.in.t):"",r.out?r.out.memo:""]);
+  stIds(D).forEach(id=>{
+    const p=stPerson(D,id,r.from,r.to),name=D.people[id].name;
+    if(!D.people[id].active&&!p.days.length) return;
+    sum.push([name,S.people[id]?idOf(S.people[id].email):"",p.worked,hrs(p.ms),p.leave,p.n.noout,p.n.noin,p.n.none,p.noLoc]);
+    p.days.slice().reverse().forEach(d=>{
+      const raw=d.raw||{},done=d.st==="done";
+      daily.push([name,d.k,WD[parseDay(d.k).getDay()],(word[d.st]||"")+(d.lv&&d.lv.k!=="full"?" ("+KIND[d.lv.k]+")":""),
+        clock(d.i,d.k),d.i?where(raw,"i"):"",clock(d.o,d.k),d.o?where(raw,"o"):"",done?hrs(d.ms):"",d.o?(raw.m||""):"",
+        done?(d.span>=LUNCH_FROM?1:0):""]);
     });
-    leavesOf(id).filter(l=>l.status==="approved"&&l.from<=last&&l.to>=first).sort((a,b)=>a.from<b.from?-1:1)
-      .forEach(l=>leaves.push([name,KIND[l.kind],l.from,l.to]));
+    D.leaves[id].forEach(l=>leaves.push([name,KIND[l.k],l.f,l.t]));
   });
   const blob=xlsxBlob([{name:"요약",widths:[14,16,9,15,10,12,12,11,12],rows:sum},
-    {name:"일별 기록",widths:[14,12,6,18,12,30,12,30,15,36],rows:daily},
+    {name:"일별 기록",widths:[14,12,6,18,12,30,12,30,15,36,16],rows:daily},
     {name:"휴가",widths:[14,12,12,12],rows:leaves}]);
-  const fileName="출퇴근_"+ym+".xlsx";
+  const fileName="출퇴근_"+r.file+".xlsx";
   /* On a phone the share sheet is where a file goes (save, mail, messenger); elsewhere it downloads. */
   try{
     const file=new File([blob],fileName,{type:blob.type});
@@ -1403,41 +1583,17 @@ function saveBlob(blob,name){
   document.body.appendChild(a);a.click();a.remove();
   setTimeout(()=>URL.revokeObjectURL(u),60000);
 }
-function monthDays(ym){
-  const a=ym.split("-").map(Number),out=[],d=new Date(a[0],a[1]-1,1);
-  while(d.getMonth()===a[1]-1){out.push(dayKey(d));d.setDate(d.getDate()+1);}
-  return out;
-}
 function shiftMonth(ym,n){const a=ym.split("-").map(Number),d=new Date(a[0],a[1]-1+n,1);return d.getFullYear()+"-"+pad(d.getMonth()+1);}
-function showMonth(ym){
-  const first=ym+"-01";
-  ui.mMonth=ym>=todayKey().slice(0,7)?null:ym;
-  if(S.loadedFrom&&first<S.loadedFrom){S.mgrFrom=first;act(()=>Promise.resolve());}
-  else renderAll();
-}
+/* ---------- view: manager, numbers for everyone, then one person ---------- */
 function viewMRecords(){
-  const today=todayKey(),ids=mgrIds(true),cur=today.slice(0,7);
-  const pid=ui.mPerson&&ids.indexOf(ui.mPerson)>=0?ui.mPerson:null;
-  const ym=ui.mMonth||cur,out=banners();
-  const a=ym.split("-").map(Number);
-  const stepper=h("div",{class:"stepper"},
-    h("button",{class:"btn small",type:"button",onclick:()=>showMonth(shiftMonth(ym,-1))},"이전 달"),
-    h("p",{class:"stepper-label"},a[0]+"년 "+a[1]+"월"),
-    h("button",{class:"btn small",type:"button",disabled:ym>=cur,onclick:()=>showMonth(shiftMonth(ym,1))},"다음 달"));
-  /* Everyone's month first. A name opens that person's days. */
-  if(!pid){
-    out.push(stepper,monthSummary(ym));
-    return out;
-  }
-  out.push(h("button",{class:"btn-quiet back",type:"button",onclick:()=>{ui.mPerson=null;renderAll();viewEl.scrollTop=0;}},"‹ 전체 보기"),stepper);
-  const m=monthStats(pid,ym),days=m.days;
-  const sec=h("section",{class:"sec"},h("h2",null,nameOf(pid)+(S.people[pid].active?"":" (사용 중지)")));
-  if(!days.length) sec.append(h("p",{class:"empty"},"이 달에는 기록이 없어요."));
-  else{
-    sec.append(h("div",{class:"stats"},stat(m.worked,"출근한 날"),stat(fmtHours(m.ms),"근무시간"),stat(m.leave,"휴가"),stat(m.check,"확인 필요")));
-    sec.append(h("div",{class:"rows"},days.map(x=>recRow(pid,x.k))));
-  }
-  out.push(sec);
+  const out=banners(),r=stRange(),sd=statsData(r.from,r.to),D=sd.data;
+  const pid=ui.mPerson&&(!D||D.people[ui.mPerson])?ui.mPerson:null;
+  if(pid) out.push(h("button",{class:"btn-quiet back",type:"button",onclick:()=>{ui.mPerson=null;renderAll();viewEl.scrollTop=0;}},"‹ 전체 보기"));
+  out.push.apply(out,stBar());
+  if(!D){out.push(stWait(sd));return out;}
+  if(!pid){out.push(stEveryone(D,r));return out;}
+  out.push(stOne(D,pid,r,D.people[pid].name+(D.people[pid].active?"":" (사용 중지)"),true),h("p",{class:"cap"},LUNCH_NOTE));
+  if(!S.people[pid]) return out;
   const lvs=leavesOf(pid).filter(l=>l.status!=="withdrawn").sort((x,y)=>x.from<y.from?1:-1);
   out.push(h("section",{class:"sec"},h("h2",null,"휴가 내역"),
     lvs.length?h("div",{class:"rows"},lvs.map(l=>{
@@ -1449,6 +1605,15 @@ function viewMRecords(){
       if(hist.length) row.append(h("ul",{class:"hist"},hist.map(e=>h("li",null,histLine(e)))));
       return row;
     })):h("p",{class:"empty"},"휴가 내역이 없어요.")));
+  return out;
+}
+
+/* ---------- view: my own numbers ---------- */
+function viewStats(){
+  const out=banners(),r=stRange(),sd=statsData(r.from,r.to),D=sd.data;
+  out.push.apply(out,stBar());
+  if(!D||!D.people[S.me.id]){out.push(stWait(sd));return out;}
+  out.push(stOne(D,S.me.id,r,"내 통계",false),h("p",{class:"cap"},LUNCH_NOTE));
   return out;
 }
 
@@ -1656,6 +1821,7 @@ function viewMSettings(){
 function isMgrView(){return ui.view.slice(0,2)==="m-";}
 function go(v){
   if(v==="leave"||v==="m-requests") cal.data={};
+  if(v==="stats"||v==="m-records") ST.at=0;
   ui.view=v;
   try{if(location.hash!=="#"+v) location.hash=v;}catch(e){}
   renderAll();
@@ -1687,7 +1853,7 @@ function renderTabs(){
     tabs=[["m-today","현황"],["m-records","통계"],["m-requests",n?"요청 "+n:"요청"],["m-settings","설정"]];
   } else {
     const n=myNotices().length;
-    tabs=[["today",n?"오늘 "+n:"오늘"],["leave","휴가"],["team","동료"],["me","내 정보"]];
+    tabs=[["today",n?"오늘 "+n:"오늘"],["leave","휴가"],["team","동료"],["stats","통계"],["me","내 정보"]];
   }
   tabsEl.replaceChildren.apply(tabsEl,tabs.map(t=>
     h("button",{type:"button","aria-current":ui.view===t[0]?"page":null,onclick:()=>{
@@ -1718,6 +1884,7 @@ function renderAll(){
       switch(ui.view){
         case "leave":nodes=viewLeave();break;
         case "team":nodes=viewTeam();break;
+        case "stats":nodes=viewStats();break;
         case "me":nodes=viewMe();break;
         case "m-today":nodes=viewMToday();break;
         case "m-records":nodes=viewMRecords();break;
