@@ -3,7 +3,7 @@
 
 /* ---------- constants ---------- */
 const CFG=window.APP_CONFIG||{};
-const VERSION="2026.12.09-1";
+const VERSION="2026.12.09-2";
 /* People sign in with an id. The auth server wants an email-shaped name, so an id is kept
    as id@ID_DOMAIN; no mail is ever sent there. Accounts made earlier with a real email
    keep working: anything typed with an @ is used as it is. */
@@ -124,7 +124,7 @@ function authErrText(e){
 const S={phase:"boot",session:null,me:null,settings:{},today:null,team:[],names:{},people:{},
   rec:{},hist:{},isMgr:false,loadedFrom:null,offline:false,off:{},offAt:0};
 const ui={view:"today",place:"",memo:"",busy:null,geoErr:null,justStamped:null,leaveForm:null,
-  mDay:null,mPerson:null,st:{mode:"month",at:null,from:"",to:""},exporting:false,authMode:"login",auth:{name:"",id:"",password:"",password2:"",code:""},
+  mDay:null,mPerson:null,st:{ym:null,a:"",b:"",year:false},exporting:false,authMode:"login",auth:{name:"",id:"",password:"",password2:"",code:""},
   authErr:"",authBusy:false,pendingJoin:null,setup:null,withdrawArmed:false,noteOpen:false,missTime:""};
 (function(){const v=(location.hash||"").slice(1);if(VIEWS.indexOf(v)>=0) ui.view=v;})();
 const todayKey=()=>S.today||kstDay(Date.now());
@@ -411,7 +411,7 @@ function resetState(){
   S.session=null;S.me=null;S.rec={};S.hist={};S.team=[];S.people={};S.names={};S.isMgr=false;S.off={};S.offAt=0;
   ui.view="today";ui.pendingJoin=null;ui.setup=null;ui.geoErr=null;ui.busy=null;ui.cool=false;
   ui.noteOpen=false;ui.missTime="";ui.place="";ui.memo="";ui.mPerson=null;ui.mDay=null;
-  ui.st={mode:"month",at:null,from:"",to:""};ui.exporting=false;ST.key="";ST.data=null;
+  ui.st={ym:null,a:"",b:"",year:false};ui.exporting=false;ST.key="";ST.data=null;ST.firstYear=0;
   gate.state="idle";gate.code=null;gate.hint=false;gate.run++;
   cal.ym=null;cal.data={};cal.failed={};
   try{if(location.hash) history.replaceState(null,"",location.pathname+location.search);}catch(e){}
@@ -1291,7 +1291,7 @@ function viewMToday(){
   rows.sort((a,b)=>order[a.st]-order[b.st]);
   out.push(h("section",{class:"sec"},h("div",{class:"rows"},rows.map(x=>{
     const r=dayRec(x.id,k)||{},lv=leaveOn(x.id,k);
-    const open=()=>{ui.mPerson=x.id;ui.st.mode="month";ui.st.at=k.slice(0,7)===today.slice(0,7)?null:k;go("m-records");};
+    const open=()=>{ui.mPerson=x.id;ui.st={ym:k.slice(0,7)===today.slice(0,7)?null:k.slice(0,7),a:"",b:"",year:false};go("m-records");};
     /* The whole card opens that person's records. The name is the real button, for keyboards and screen readers. */
     const row=h("div",{class:"row tap",onclick:e=>{if(!e.target.closest("a,button")) open();}},
       h("div",{class:"row-head"},h("button",{class:"p-open",type:"button",onclick:open},nameTag(x.id)),
@@ -1314,43 +1314,55 @@ const netMs=span=>span>=LUNCH_FROM?span-LUNCH:span;
 const LUNCH_NOTE="근무시간은 6시간 이상 근무한 날에서 점심 1시간을 뺀 시간이에요.";
 const fmtHours=ms=>{const m=Math.round(ms/60000);return Math.floor(m/60)+":"+pad(m%60);};
 
-/* The period on screen: a day, a week (Monday to Sunday), a month, a year, or any two dates.
-   `at` is a day inside the period; none means the period that holds today. */
-const MODES=[["day","일"],["week","주"],["month","월"],["year","연"],["range","기간"]];
+/* The period on screen is picked on a calendar, the same one the leave tab shows. It starts as
+   the month that holds today. A tap on a day picks that day; a tap on another day makes the two
+   a span, the way a booking calendar takes a stay; the two lists above it jump to any month or
+   to a whole year. `ym` is the month the calendar shows (none: the one that holds today), `a`
+   and `b` are the picked days, `year` is the whole year of that month. */
 const monthEnd=ym=>{const a=ym.split("-").map(Number);return ym+"-"+pad(new Date(a[0],a[1],0).getDate());};
+const stYm=()=>ui.st.ym||todayKey().slice(0,7);
 function stRange(){
-  const today=todayKey(),st=ui.st,at=st.at||today;
+  const today=todayKey(),st=ui.st,ym=stYm();
   const yr=k=>k.slice(0,4)===today.slice(0,4)?"":k.slice(0,4)+"년 ";
-  if(st.mode==="day") return {from:at,to:at,label:yr(at)+fmtDay(at,true),step:"날",file:at};
-  if(st.mode==="week"){
-    const from=addDays(at,-((parseDay(at).getDay()+6)%7)),to=addDays(from,6);
-    return {from:from,to:to,label:yr(from)+fmtDay(from)+" ~ "+fmtDay(to),step:"주",file:from+"_"+to};
+  if(st.year){const y=ym.slice(0,4);return {kind:"year",from:y+"-01-01",to:y+"-12-31",label:y+"년",file:y};}
+  if(st.a&&st.b){
+    /* A week runs Monday to Sunday and has a limit of its own. Days inside one such week are
+       held to that limit; from its Monday to its Sunday, or to today in the week still running,
+       they are that week. */
+    const mon=k=>addDays(k,-((parseDay(k).getDay()+6)%7));
+    const wk=mon(st.a)===mon(st.b),week=wk&&st.a===mon(st.a)&&(st.b===addDays(st.a,6)||st.b===today);
+    const oneYear=st.a.slice(0,4)===st.b.slice(0,4);
+    return {kind:week?"week":"range",wk:wk,from:st.a,to:st.b,file:st.a+"_"+st.b,
+      label:oneYear?yr(st.a)+fmtDay(st.a)+" ~ "+fmtDay(st.b):st.a.slice(0,4)+"년 "+fmtDay(st.a)+" ~ "+st.b.slice(0,4)+"년 "+fmtDay(st.b)};
   }
-  if(st.mode==="year"){
-    const y=at.slice(0,4);
-    return {from:y+"-01-01",to:y+"-12-31",label:y+"년",step:"해",file:y};
-  }
-  if(st.mode==="range"){
-    const from=st.from||today.slice(0,8)+"01",to=st.to||today;
-    return {from:from,to:to,label:"",step:"",file:from+"_"+to};
-  }
-  const ym=at.slice(0,7);
-  return {from:ym+"-01",to:monthEnd(ym),label:+ym.slice(0,4)+"년 "+(+ym.slice(5,7))+"월",step:"달",file:ym};
+  if(st.a) return {kind:"day",from:st.a,to:st.a,label:yr(st.a)+fmtDay(st.a,true),file:st.a};
+  return {kind:"month",from:ym+"-01",to:monthEnd(ym),label:+ym.slice(0,4)+"년 "+(+ym.slice(5,7))+"월",file:ym};
 }
-function stMove(n){
-  const today=todayKey(),st=ui.st,at=st.at||today;
-  if(st.mode==="day") st.at=addDays(at,n);
-  else if(st.mode==="week") st.at=addDays(at,7*n);
-  else if(st.mode==="year") st.at=(+at.slice(0,4)+n)+"-01-01";
-  else st.at=shiftMonth(at.slice(0,7),n)+"-01";
-  /* The period that holds today hangs on no fixed day: it moves along with the date. */
-  if(stRange().to>=today) st.at=null;
+/* The weeks the calendar shows for a month, Sunday first: they begin and end in the months beside it. */
+function stGrid(ym){
+  const b=monthInfo(ym);
+  return {from:addDays(b.from,-b.first),to:addDays(b.to,6-parseDay(b.to).getDay())};
+}
+/* What is fetched: those weeks, widened to hold the picked days. A pick inside them is then
+   worked out on the phone, with nothing to wait for. */
+function stSpan(r){
+  if(r.kind==="year") return {from:r.from,to:r.to};
+  const g=stGrid(stYm());
+  return {from:r.from<g.from?r.from:g.from,to:r.to>g.to?r.to:g.to};
+}
+/* Every change of period goes through here: what is not named is let go. */
+function stSet(o){
+  const st=ui.st;
+  st.a="";st.b="";st.year=false;
+  Object.assign(st,o);
+  /* The month that holds today hangs on no fixed month: it moves along with the date. */
+  if(st.ym===todayKey().slice(0,7)) st.ym=null;
   renderAll();
 }
 
 /* The facts for the period: fetched when a numbers screen first needs them, kept a few minutes,
    fetched again after anything is changed. What is on screen stays there while it is refreshed. */
-const ST={key:"",data:null,loading:false,failed:false,at:0};
+const ST={key:"",data:null,loading:false,failed:false,at:0,firstYear:0};
 function indexStats(d){
   const D={people:{},days:{},leaves:{}};
   (d.people||[]).forEach(p=>{D.people[p.id]=p;D.days[p.id]={};D.leaves[p.id]=[];});
@@ -1364,7 +1376,11 @@ function statsData(from,to){
   if(ST.key!==key) ST.data=null;
   ST.key=key;ST.failed=false;ST.loading=true;ST.at=Date.now();
   call("stats_days",{p_from:from,p_to:to}).then(
-    d=>{if(ST.key===key) ST.data=indexStats(d);},
+    d=>{
+      /* the year list starts where anyone's records start */
+      (d.people||[]).forEach(p=>{const y=p.first?+String(p.first).slice(0,4):0;if(y&&(!ST.firstYear||y<ST.firstYear)) ST.firstYear=y;});
+      if(ST.key===key) ST.data=indexStats(d);
+    },
     ()=>{if(ST.key===key&&!ST.data) ST.failed=true;}
   ).then(()=>{if(ST.key===key){ST.loading=false;if(S.phase==="app") scheduleRender();}});
   return ST;
@@ -1401,29 +1417,76 @@ function stPerson(D,id,from,to){
 }
 
 /* The period picker, shared by every numbers screen. */
-function stBar(){
-  const st=ui.st,r=stRange(),today=todayKey();
-  const modes=h("div",{class:"modes",role:"group","aria-label":"기간 단위"},MODES.map(m=>
-    h("button",{type:"button","aria-pressed":String(st.mode===m[0]),onclick:()=>{
-      /* Any two dates start from the period that was on screen. */
-      if(m[0]==="range"&&st.mode!=="range"){st.from=r.from;st.to=r.to>today?today:r.to;}
-      st.mode=m[0];renderAll();
-    }},m[1])));
-  if(st.mode==="range"){
-    const f=h("input",{type:"date",id:"st-from","aria-label":"시작일",max:today,value:r.from});
-    const t=h("input",{type:"date",id:"st-to","aria-label":"종료일",max:today,value:r.to});
+function stPicker(r){
+  const st=ui.st,today=todayKey(),ym=stYm(),y=+ym.slice(0,4),m=+ym.slice(5,7),ty=+today.slice(0,4),tm=+today.slice(5,7);
+  /* the two lists: any year that has records, any month of it, or the year as a whole */
+  const years=[];
+  for(let i=Math.min(ST.firstYear||ty,y);i<=ty;i++) years.push(i);
+  const late=(yy,mm)=>yy===ty&&mm>tm;
+  const ySel=h("select",{id:"st-year","aria-label":"연도"},years.map(v=>h("option",{value:String(v)},v+"년")));
+  ySel.value=String(y);
+  ySel.addEventListener("change",()=>{const ny=+ySel.value;stSet({ym:ny+"-"+pad(late(ny,m)?tm:m),year:st.year});});
+  const mSel=h("select",{id:"st-month","aria-label":"월"},[h("option",{value:"0"},"전체")].concat(
+    Array.from({length:12},(_,i)=>h("option",{value:String(i+1),disabled:late(y,i+1)},(i+1)+"월"))));
+  mSel.value=st.year?"0":String(m);
+  mSel.addEventListener("change",()=>{const v=+mSel.value;stSet(v?{ym:y+"-"+pad(v)}:{ym:ym,year:true});});
+  const step=n=>stSet(st.year?{ym:(y+n)+"-"+pad(late(y+n,m)?tm:m),year:true}:{ym:shiftMonth(ym,n)});
+  const head=h("div",{class:"pick-head"},
+    h("div",{class:"pick-lists"},ySel,mSel),
+    h("div",{class:"cal-nav"},
+      h("button",{class:"btn small",type:"button","aria-label":st.year?"이전 해":"이전 달",onclick:()=>step(-1)},"‹"),
+      h("button",{class:"btn small",type:"button","aria-label":st.year?"다음 해":"다음 달",disabled:st.year?y>=ty:ym>=today.slice(0,7),onclick:()=>step(1)},"›")));
+  let body;
+  if(st.year){
+    /* a whole year: its twelve months, each a way into that month */
+    body=h("div",{class:"pick-months"},Array.from({length:12},(_,i)=>
+      h("button",{class:"btn",type:"button",disabled:late(y,i+1),onclick:()=>stSet({ym:y+"-"+pad(i+1)})},(i+1)+"월")));
+  } else {
+    /* One day picked: a tap on it lets go, a tap on another day makes the span. Otherwise a tap starts over. */
+    const tap=k=>{
+      if(st.a&&!st.b) stSet(k===st.a?{}:{a:k<st.a?k:st.a,b:k<st.a?st.a:k});
+      else stSet({a:k});
+    };
+    const g=stGrid(ym),tb=h("tbody");
+    let tr=null;
+    for(let k=g.from;k<=g.to;k=addDays(k,1)){
+      if(!tr||parseDay(k).getDay()===0){tr=h("tr");tb.append(tr);}
+      const off=S.off[k],on=k===st.a||k===st.b,mid=!!(st.a&&st.b&&k>st.a&&k<st.b);
+      const kids=[h("span",{class:"cal-num"+(off?" off":"")},String(+k.slice(8)))];
+      if(off) kids.push(h("span",{class:"cal-hol"},off.name.replace(/\(.*\)$/,"")));
+      tr.append(h("td",{class:((k===today?"cal-today":"")+(on?" on":"")+(mid?" mid":"")).trim()||null},
+        h("button",{class:"pick-day"+(k.slice(0,7)===ym?"":" out"),type:"button","data-day":k,disabled:k>today,
+          "aria-pressed":String(on||mid),"aria-label":fmtDay(k,true)+(off?", "+off.name:""),onclick:()=>tap(k)},kids)));
+    }
+    body=h("table",{class:"cal pick"},h("thead",null,h("tr",null,WD.map(w=>h("th",{scope:"col"},w)))),tb);
+  }
+  /* what is picked, with a way to let it go; and any two dates, typed */
+  const picked=r.kind==="day"||r.kind==="week"||r.kind==="range";
+  const days=picked?Math.round((parseDay(r.to)-parseDay(r.from))/86400000)+1:0;
+  const foot=h("div",{class:"pick-foot"},
+    picked?h("span",{class:"pick-chip"},
+      h("span",{id:"st-picked"},r.label+(days>1?" · "+days+"일":S.off[r.from]?" · "+S.off[r.from].name:"")),
+      h("button",{type:"button","aria-label":"선택 해제",onclick:()=>stSet({})},"✕")):h("span"),
+    h("button",{class:"btn-quiet",type:"button",onclick:stRangeSheet},"기간 직접 입력"));
+  return h("div",{class:"picker"},head,body,foot);
+}
+/* Any two dates, typed: for a span longer than the calendar shows at once. */
+function stRangeSheet(){
+  const today=todayKey(),r=stRange();
+  openSheet("기간 직접 입력",()=>{
+    const f=h("input",{type:"date",id:"st-from","aria-label":"시작일",max:today,value:r.from>today?today:r.from});
+    const t=h("input",{type:"date",id:"st-to","aria-label":"종료일",max:today,value:r.to>today?today:r.to});
     const err=h("p",{class:"err",role:"alert"});
-    return [modes,h("div",{class:"st-range"},f,h("span",{"aria-hidden":"true"},"~"),t,
-      h("button",{class:"btn small primary",type:"button",onclick:()=>{
+    return h("div",{class:"sheet-body"},
+      h("div",{class:"st-range"},f,h("span",{"aria-hidden":"true"},"~"),t),
+      err,
+      h("div",{class:"btn-row"},h("button",{class:"btn primary",type:"button",onclick:()=>{
         if(!f.value||!t.value||t.value<f.value){err.textContent="시작일과 종료일을 확인해 주세요.";return;}
         if(parseDay(t.value)-parseDay(f.value)>366*86400000){err.textContent="기간은 1년까지 볼 수 있어요.";return;}
-        st.from=f.value;st.to=t.value;renderAll();
-      }},"조회")),err];
-  }
-  return [modes,h("div",{class:"stepper"},
-    h("button",{class:"btn small",type:"button",onclick:()=>stMove(-1)},"이전 "+r.step),
-    h("p",{class:"stepper-label"},r.label,st.mode==="day"&&S.off[r.from]?h("small",null,S.off[r.from].name):null),
-    h("button",{class:"btn small",type:"button",disabled:r.to>=today,onclick:()=>stMove(1)},"다음 "+r.step))];
+        closeSheet();
+        stSet({ym:t.value.slice(0,7),a:f.value,b:t.value===f.value?"":t.value});
+      }},"조회")));
+  });
 }
 function stWait(sd){
   if(sd.failed) return h("div",{class:"alert"},h("p",null,"통계를 불러오지 못했어요."),
@@ -1446,7 +1509,7 @@ const stNum=(v,bad)=>h("td",{class:"num"+(bad?" bad":"")},String(v));
 const stCol=(t,num)=>h("th",{scope:"col",class:num?"num":null},t);
 /* Everyone over the period, a line each. A name opens that person. */
 function stEveryone(D,r){
-  const mode=ui.st.mode;
+  const mode=r.kind;
   const who=id=>h("th",{scope:"row"},h("button",{class:"sum-name",type:"button",onclick:()=>{ui.mPerson=id;renderAll();viewEl.scrollTop=0;}},
     D.people[id].name+(D.people[id].active?"":" (사용 중지)")));
   let head,rows,over=false;
@@ -1460,7 +1523,7 @@ function stEveryone(D,r){
   } else {
     head=[stCol("이름"),stCol("출근일",1),stCol("근무시간",1),stCol("휴가",1),stCol("확인 필요",1)];
     rows=stIds(D).map(id=>({id:id,p:stPerson(D,id,r.from,r.to)})).filter(x=>D.people[x.id].active||x.p.days.length).map(x=>{
-      const long=mode==="week"&&x.p.ms>WEEK_CAP;
+      const long=!!r.wk&&x.p.ms>WEEK_CAP;
       if(long) over=true;
       return h("tr",null,who(x.id),stNum(x.p.worked),stNum(fmtHours(x.p.ms),long),stNum(x.p.leave),stNum(x.p.check,x.p.check>0));
     });
@@ -1475,7 +1538,7 @@ function stEveryone(D,r){
 /* One person over the period: the totals, then the days (or, for a year, the months).
    `detail` is the manager's view: days still loaded in full show their places and history. */
 function stOne(D,id,r,title,detail){
-  const mode=ui.st.mode,today=todayKey(),sec=h("section",{class:"sec"},h("h2",null,title));
+  const mode=r.kind,today=todayKey(),sec=h("section",{class:"sec"},h("h2",null,title));
   const line=d=>detail&&S.loadedFrom&&d.k>=S.loadedFrom&&(d.i||d.o||d.st==="none")?recRow(id,d.k,{ms:d.st==="done"?d.ms:null}):stDayRow(d);
   if(mode==="day"){
     sec.append(h("div",{class:"rows"},line(stDay(D,id,r.from))));
@@ -1485,7 +1548,7 @@ function stOne(D,id,r,title,detail){
   sec.append(h("div",{class:"stats"},stat(p.worked,"출근한 날"),stat(fmtHours(p.ms),"근무시간"),
     stat(p.full?fmtHours(p.ms/p.full):"–","하루 평균"),stat(p.leave,"휴가")));
   if(p.check) sec.append(h("p",{class:"need"},"확인 필요 ",h("b",null,String(p.check)),"일"));
-  if(mode==="week"&&p.ms>WEEK_CAP) sec.append(h("p",{class:"need"},"주 52시간을 넘었어요."));
+  if(r.wk&&p.ms>WEEK_CAP) sec.append(h("p",{class:"need"},"주 52시간을 넘었어요."));
   if(!p.days.length){sec.append(h("p",{class:"empty"},"이 기간에는 기록이 없어요."));return sec;}
   if(mode==="year"){
     const y=r.from.slice(0,4),rows=[];
@@ -1496,7 +1559,7 @@ function stOne(D,id,r,title,detail){
       if(!q.days.length) continue;
       /* A month opens as that month. */
       rows.push(h("tr",null,h("th",{scope:"row"},h("button",{class:"sum-name",type:"button",onclick:()=>{
-          ui.st.mode="month";ui.st.at=ym===today.slice(0,7)?null:ym+"-01";renderAll();viewEl.scrollTop=0;
+          viewEl.scrollTop=0;stSet({ym:ym});
         }},m+"월")),stNum(q.worked),stNum(fmtHours(q.ms)),stNum(q.leave),stNum(q.check,q.check>0)));
     }
     sec.append(h("table",{class:"sum"},h("thead",null,h("tr",null,stCol("월"),stCol("출근일",1),stCol("근무시간",1),stCol("휴가",1),stCol("확인 필요",1))),
@@ -1615,10 +1678,10 @@ function saveBlob(blob,name){
 function shiftMonth(ym,n){const a=ym.split("-").map(Number),d=new Date(a[0],a[1]-1+n,1);return d.getFullYear()+"-"+pad(d.getMonth()+1);}
 /* ---------- view: manager, numbers for everyone, then one person ---------- */
 function viewMRecords(){
-  const out=banners(),r=stRange(),sd=statsData(r.from,r.to),D=sd.data;
+  const out=banners(),r=stRange(),sp=stSpan(r),sd=statsData(sp.from,sp.to),D=sd.data;
   const pid=ui.mPerson&&(!D||D.people[ui.mPerson])?ui.mPerson:null;
   if(pid) out.push(h("button",{class:"btn-quiet back",type:"button",onclick:()=>{ui.mPerson=null;renderAll();viewEl.scrollTop=0;}},"‹ 전체 보기"));
-  out.push.apply(out,stBar());
+  out.push(stPicker(r));
   if(!D){out.push(stWait(sd));return out;}
   if(!pid){out.push(stEveryone(D,r));return out;}
   out.push(stOne(D,pid,r,D.people[pid].name+(D.people[pid].active?"":" (사용 중지)"),true),h("p",{class:"cap"},LUNCH_NOTE));
@@ -1639,8 +1702,8 @@ function viewMRecords(){
 
 /* ---------- view: my own numbers ---------- */
 function viewStats(){
-  const out=banners(),r=stRange(),sd=statsData(r.from,r.to),D=sd.data;
-  out.push.apply(out,stBar());
+  const out=banners(),r=stRange(),sp=stSpan(r),sd=statsData(sp.from,sp.to),D=sd.data;
+  out.push(stPicker(r));
   if(!D||!D.people[S.me.id]){out.push(stWait(sd));return out;}
   out.push(stOne(D,S.me.id,r,"내 통계",false),h("p",{class:"cap"},LUNCH_NOTE));
   return out;

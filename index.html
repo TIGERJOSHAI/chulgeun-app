@@ -19,7 +19,7 @@
   /* Layout: one narrow column, like a paper time card. The round stamp button and its
      ink impressions are the only loud elements; every list around them stays quiet. */
   --paper:#E9EEEB; --card:#F9FBF9; --ink:#17222B; --ink-soft:#56646E; --rule:#C6D1CB;
-  --stamp:#4B3CA8; --stamp-fill:#4B3CA8; --stamp-deep:#33287A; --on-stamp:#FFFFFF;
+  --stamp:#4B3CA8; --stamp-fill:#4B3CA8; --stamp-deep:#33287A; --on-stamp:#FFFFFF; --stamp-soft:#DAD6EF;
   --ok:#1A7252; --wait:#8A5700; --bad:#B0372B; --idle:#5F6C75;
   --font-display:"Do Hyeon","Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif;
   --font-body:"IBM Plex Sans KR","Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",system-ui,sans-serif;
@@ -28,7 +28,7 @@
 @media (prefers-color-scheme:dark){
   :root{
     --paper:#10161A; --card:#182025; --ink:#E6ECE8; --ink-soft:#9AA7AE; --rule:#2C383F;
-    --stamp:#AFA2FF; --stamp-fill:#6654D9; --stamp-deep:#4235A3; --on-stamp:#FFFFFF;
+    --stamp:#AFA2FF; --stamp-fill:#6654D9; --stamp-deep:#4235A3; --on-stamp:#FFFFFF; --stamp-soft:#2C2853;
     --ok:#57CBA2; --wait:#E4AE4C; --bad:#F2877A; --idle:#8D999F;
     color-scheme:dark;
   }
@@ -187,11 +187,26 @@ dl{margin:0}
 .chip.rest::before{height:3px;border-radius:2px}
 
 /* manager */
-/* numbers: which kind of period, then which one */
-.modes{display:grid;grid-template-columns:repeat(5,1fr);border:1px solid var(--ink);border-radius:8px;overflow:hidden;flex:none}
-.modes button{border:0;border-left:1px solid var(--rule);border-radius:0;background:none;padding:8px 0;font-size:15px}
-.modes button:first-child{border-left:0}
-.modes button[aria-pressed="true"]{background:var(--ink);color:var(--paper)}
+/* numbers: the period is picked on the calendar; two lists above it jump to a month or a year */
+.picker{display:flex;flex-direction:column;gap:8px;flex:none}
+.pick-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.pick-lists{display:flex;gap:6px;min-width:0}
+.pick-lists select{width:auto;min-height:40px;padding:4px 8px;font-family:var(--font-display);font-size:17px}
+.cal.pick td{height:42px}
+.pick-day{display:flex;flex-direction:column;align-items:stretch;gap:1px;width:100%;height:42px;overflow:hidden;padding:3px 2px;border:0;border-radius:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.pick-day .cal-hol{max-height:13px}
+.pick-day.out .cal-num,.pick-day.out .cal-hol{opacity:.45}
+.pick-day:disabled{cursor:default}
+.pick-day:disabled .cal-num,.pick-day:disabled .cal-hol{opacity:.28}
+.cal.pick td.mid{background:var(--stamp-soft)}
+.cal.pick td.on{background:var(--stamp-fill)}
+.cal.pick td.on .cal-num,.cal.pick td.on .cal-hol{color:var(--on-stamp);opacity:1}
+.cal.pick td.on.cal-today .cal-num{background:var(--on-stamp);color:var(--stamp-fill)}
+.pick-months{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.pick-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:36px}
+.pick-chip{display:inline-flex;align-items:center;min-width:0;border:1px solid var(--ink);border-radius:999px;padding:0 0 0 12px;font-size:14px;line-height:1.3}
+.pick-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pick-chip button{flex:none;border:0;background:none;color:inherit;font:inherit;width:36px;height:34px;cursor:pointer}
 .st-range{display:flex;align-items:center;gap:6px}
 .st-range input{flex:1;min-width:0;padding-left:8px;padding-right:6px}
 .st-range .btn{flex:none;min-height:44px}
@@ -290,7 +305,7 @@ details[open]>summary{margin-bottom:6px}
   <div id="toast" role="status" aria-live="polite"></div>
 </div>
 <script src="vendor/supabase.js"></script>
-<script src="config.js?v=2026120901"></script>
-<script src="app.js?v=2026120901"></script>
+<script src="config.js?v=2026120902"></script>
+<script src="app.js?v=2026120902"></script>
 </body>
 </html>
