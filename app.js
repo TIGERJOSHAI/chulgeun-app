@@ -3,7 +3,7 @@
 
 /* ---------- constants ---------- */
 const CFG=window.APP_CONFIG||{};
-const VERSION="2026.12.09-4";
+const VERSION="2026.12.10-1";
 /* People sign in with an id. The auth server wants an email-shaped name, so an id is kept
    as id@ID_DOMAIN; no mail is ever sent there. Accounts made earlier with a real email
    keep working: anything typed with an @ is used as it is. */
@@ -412,7 +412,7 @@ function resetState(){
   ui.view="today";ui.pendingJoin=null;ui.setup=null;ui.geoErr=null;ui.busy=null;ui.cool=false;
   ui.noteOpen=false;ui.missTime="";ui.place="";ui.memo="";ui.mPerson=null;ui.mDay=null;
   ui.st={ym:null,a:"",b:"",year:false};ui.exporting=false;ST.key="";ST.data=null;ST.firstYear=0;
-  gate.state="idle";gate.code=null;gate.hint=false;gate.run++;
+  gate.state="idle";gate.code=null;gate.hint=false;gate.ps=null;gate.run++;pressedAt=0;
   cal.ym=null;cal.data={};cal.failed={};
   try{if(location.hash) history.replaceState(null,"",location.pathname+location.search);}catch(e){}
 }
@@ -440,7 +440,7 @@ async function enter(){
     return;
   }
   /* Location was switched off for this site since last time: the app closes again, and the record says so. */
-  if(S.phase==="app"&&(await permState())==="denied"){gate.code=1;gate.hint=true;await refuse();return;}
+  if(S.phase==="app"&&(await permState())==="denied"){gate.code=1;gate.hint=!GEO_BTN;await refuse();return;}
   renderAll();
 }
 async function doJoin(code,name){
@@ -822,14 +822,22 @@ function viewWait(){
    ask a second question of its own. The notice is on screen, the phone asks, and "allow" is
    recorded as agreeing to the notice. Only when the phone is not going to ask (it already
    allows this site, or the notice changed after someone had agreed) is there one button instead. */
-const gate={state:"idle",code:null,run:0,hint:false};
-function permState(){
+const gate={state:"idle",code:null,run:0,hint:false,ps:null};
+function permQuery(){
   try{
     if(navigator.permissions&&navigator.permissions.query)
-      return navigator.permissions.query({name:"geolocation"}).then(r=>r.state,()=>"unknown");
+      return Promise.resolve(navigator.permissions.query({name:"geolocation"})).catch(()=>null);
   }catch(e){}
-  return Promise.resolve("unknown");
+  return Promise.resolve(null);
 }
+/* Another app's built-in browser answers a flat "no" here whatever the phone really thinks
+   (it has no way to know), so there a "no" is not taken as an answer. */
+function permOf(st){
+  const v=st&&st.state;
+  if(v!=="granted"&&v!=="denied"&&v!=="prompt") return "unknown";
+  return v==="denied"&&IN_APP&&!standalone()?"unknown":v;
+}
+function permState(){return permQuery().then(permOf);}
 /* Ask the phone. A fix that fails for another reason still means the person allowed it. */
 function askPhone(){
   return new Promise(res=>{
@@ -850,8 +858,90 @@ async function agree(){
 async function refuse(){
   const me=S.me||{},known=!me.consent_at&&me.consent_version===S.settings.consent_version;
   if(!known){try{await call("consent",{p_agree:false});await refresh();}catch(e){}}
-  if(S.phase==="consent"||S.phase==="app"){S.phase="consent";gate.state="blocked";}
+  if(S.phase==="consent"||S.phase==="app"){S.phase="consent";gate.state="blocked";notePerm();}
   renderAll();
+}
+/* While the app is closed, the phone's answer about location is read again whenever it may
+   have changed: when its switch flips, when the person comes back to the app, and after a
+   press on the phone's own button.
+   - Allowed after a press on that button: that is the person's consent, as with the first question.
+   - Allowed some other way (in the phone's settings): on to the notice, with its one button.
+   - Back to "not asked yet" from a flat "no": the gate runs again, and the phone asks.
+   - Still a flat "no" after a press: one more line says where the switch is. */
+let permSt=null,pressedAt=0;
+const closed=()=>S.phase==="consent"&&gate.state==="blocked";
+function notePerm(){
+  permQuery().then(st=>{
+    gate.ps=permOf(st);
+    try{
+      if(permSt) permSt.onchange=null;
+      permSt=st;
+      if(st) st.onchange=recheck;
+    }catch(e){}
+  });
+}
+function recheck(){
+  if(!closed()) return;
+  permState().then(v=>{
+    if(!closed()) return;
+    const pressed=GEO_BTN&&Date.now()-pressedAt<120000;
+    if(v==="granted"){
+      if(pressed){agree();return;}
+      gate.state="idle";gate.hint=false;gate.ps=null;renderAll();
+    }else if(v==="prompt"){
+      if(GEO_BTN||gate.ps!=="denied") return;
+      gate.state="idle";gate.hint=false;gate.ps=null;renderAll();
+    }else if(v==="denied"&&pressed&&!gate.hint){gate.hint=true;hintUnderButton();}
+  });
+}
+/* On an iPhone a "no" holds for as long as the page stays loaded; loaded again, the phone asks
+   afresh. So a retry by hand that is refused on the spot loads the page again, though not
+   twice in a row: if the phone still will not ask, the screen says where its switch is. */
+function reloadForRetry(){
+  try{
+    if(Date.now()-(+sessionStorage.getItem("cg-retry")||0)<20000) return false;
+    sessionStorage.setItem("cg-retry",String(Date.now()));
+    location.reload();
+    return true;
+  }catch(e){return false;}
+}
+/* The phone's own location button (Chrome 144 and later). A script cannot make a phone ask
+   again after a "no"; a press on this button can, because the phone knows the press is the
+   person's. Allowing there is the consent, exactly as with the first question. One button is
+   kept for as long as the closed screen is up, so its question is never pulled off the page.
+   Used where it is known to carry its question: Chrome itself, and browsers on a computer.
+   Another app's built-in browser does not have it, and other phone browsers draw their own
+   permission windows (whatever they call themselves in "desktop site" mode), so those keep
+   the retry button. */
+const GEO_BTN=typeof HTMLGeolocationElement==="function"&&!(IN_APP&&!standalone())&&(!ON_ANDROID||ON_CHROME)
+  &&!/SamsungBrowser|Whale|OPR\/|YaBrowser|DuckDuckGo/i.test(UA);
+let geoEl=null;
+function geoButton(){
+  if(geoEl) return geoEl;
+  const g=geoEl=document.createElement("geolocation");
+  g.id="gate-geo";g.className="geo-btn";g.setAttribute("lang","ko");
+  const mine=()=>g===geoEl&&closed();
+  const soon=ms=>setTimeout(()=>{if(mine()) recheck();},ms);
+  g.addEventListener("click",()=>{pressedAt=Date.now();soon(3000);});
+  g.addEventListener("location",()=>{
+    if(!mine()) return;
+    const e=g.error;
+    /* a position, or a fix that failed for some other reason: either way the person allowed it */
+    if(g.position||(e&&e.code!==1)) agree(); else soon(400);
+  });
+  /* the phone's question has closed: a moment later the phone says what was chosen */
+  g.addEventListener("promptaction",()=>soon(400));
+  g.addEventListener("promptdismiss",()=>soon(400));
+  return g;
+}
+const closedSig=()=>"closed|"+gate.code+"|"+gate.hint;
+const geoHint=()=>h("p",{class:"note",id:"gate-hint"},"버튼을 눌러도 안 되면 "+switchHint());
+/* Added under the buttons as it is, so that the button stays exactly where it was. */
+function hintUnderButton(){
+  const row=geoEl&&geoEl.parentNode,box=row&&row.parentNode;
+  if(!box||document.getElementById("gate-hint")) return;
+  box.append(geoHint());
+  viewEl.setAttribute("data-sig",closedSig());
 }
 async function runGate(byTap){
   if(S.phase!=="consent") return;
@@ -861,6 +951,9 @@ async function runGate(byTap){
     const ps=changed?"granted":await permState();
     if(my!==gate.run||S.phase!=="consent") return;
     if(ps==="granted"){gate.state="confirm";renderAll();return;}
+    /* The phone already says no, and for a page that asks it will not put its question again.
+       Straight to the closed screen, where there is a way to be asked. Nothing goes on record. */
+    if(ps==="denied"){gate.code=1;gate.hint=!GEO_BTN;gate.state="blocked";notePerm();renderAll();return;}
   }
   gate.state="asking";renderAll();
   const t0=Date.now(),r=await askPhone();
@@ -872,8 +965,16 @@ async function runGate(byTap){
      the screen says where the switch is. (An iPhone reports "not asked yet" even when the
      site is set to deny, so this cannot be known before asking.) */
   const byItself=r==="unsupported"||Date.now()-t0<1000;
-  gate.hint=byItself&&r==="denied";
-  if(byItself){gate.state="blocked";renderAll();return;}
+  gate.hint=byItself&&r==="denied"&&!GEO_BTN;
+  if(byItself){
+    if(byTap&&r==="denied"&&!GEO_BTN){
+      /* Loading the page again helps only where the phone might ask afresh; where it says a flat "no", it will not. */
+      const ps=await permState();
+      if(my!==gate.run||S.phase!=="consent") return;
+      if(ps!=="denied"&&reloadForRetry()) return;
+    }
+    gate.state="blocked";notePerm();renderAll();return;
+  }
   await refuse();
 }
 function startGate(){
@@ -904,15 +1005,24 @@ function viewConsent(){
   return [h("div",{class:"gate"},kids)];
 }
 function viewBlocked(){
-  return [h("div",{class:"gate"},
-    h("div",null,h("p",{class:"gate-title"},"앱을 닫았어요"),
-      h("p",{class:"gate-sub"},gate.code===0?"이 브라우저에서는 쓸 수 없어요. Safari나 Chrome에서 열어 주세요.":"위치 사용에 동의해야 쓸 수 있어요.")),
-    gate.hint?h("p",{class:"note"},switchHint()):null,
-    h("div",{class:"btn-row"},
-      h("button",{class:"btn primary",type:"button",onclick:()=>runGate(true)},"다시 시도"),
-      /* Refused by another app's built-in browser: the way out to a real one. */
-      gate.hint&&IN_APP&&!standalone()&&(IN_KAKAO||ON_ANDROID)?h("a",{class:"btn",id:"gate-out",href:outsideHref()},(IN_KAKAO?"브라우저":"Chrome")+"에서 열기"):null,
-      h("button",{class:"btn",type:"button",onclick:doLogout},"로그아웃")))];
+  const cant=gate.code===0;
+  const kids=[h("div",null,h("p",{class:"gate-title"},"앱을 닫았어요"),
+    h("p",{class:"gate-sub"},cant?"이 브라우저에서는 쓸 수 없어요. Safari나 Chrome에서 열어 주세요.":"위치 사용에 동의해야 쓸 수 있어요."))];
+  /* Refused by another app's built-in browser: the way out to a real one. */
+  const out=gate.hint&&IN_APP&&!standalone()&&(IN_KAKAO||ON_ANDROID)?h("a",{class:"btn",id:"gate-out",href:outsideHref()},(IN_KAKAO?"브라우저":"Chrome")+"에서 열기"):null;
+  const bye=h("button",{class:"btn",type:"button",onclick:doLogout},"로그아웃");
+  if(GEO_BTN&&!cant){
+    /* Agreeing happens right here, so what is agreed to is on the screen again. */
+    kids.push(h("div",{class:"box"},termsList()),
+      h("p",{class:"ask"},"아래 버튼을 누르고 ‘허용’을 고르면 동의로 기록돼요."),
+      h("div",{class:"btn-row"},geoButton(),bye));
+    if(gate.hint) kids.push(geoHint());
+  } else {
+    if(gate.hint) kids.push(h("p",{class:"note"},switchHint()));
+    kids.push(h("div",{class:"btn-row"},
+      h("button",{class:"btn primary",type:"button",onclick:()=>runGate(true)},"다시 시도"),out,bye));
+  }
+  return [h("div",{class:"gate"},kids)];
 }
 function viewDeclined(){
   return [h("div",{class:"gate"},
@@ -1994,6 +2104,13 @@ function renderAll(){
   renderTop();
   tabsEl.hidden=!app;
   if(app) renderTabs();
+  /* The closed screen holds the phone's own location button, and that has to stay on the page
+     while its question is open. So the same closed screen is not built or drawn a second time
+     (building it again would lift the one button out of the page). */
+  const sig=S.phase==="consent"&&gate.state==="blocked"?closedSig():"";
+  if(sig&&viewEl.getAttribute("data-sig")===sig) return;
+  viewEl.setAttribute("data-sig",sig);
+  if(!sig) geoEl=null;
   let nodes;
   switch(S.phase){
     case "noconfig":nodes=viewMessage("설치가 덜 끝났어요","앱 설정 파일(config.js)에 서버 주소가 비어 있어요.",false);break;
@@ -2164,7 +2281,9 @@ function restful(){
     return !ui.place&&!ui.memo&&!ui.missTime&&!ui.geoErr&&!(lf&&(lf.kind!=="full"||lf.from!==d||lf.to!==d));
   }
   if(S.phase==="auth"){const a=ui.auth;return !(a.name||a.id||a.password||a.password2||a.code);}
-  return S.phase!=="consent"&&S.phase!=="join"&&S.phase!=="setup";
+  /* A closed screen has nothing half-done on it, unless the phone's own button was pressed a moment ago. */
+  if(S.phase==="consent") return gate.state==="blocked"&&Date.now()-pressedAt>120000;
+  return S.phase!=="join"&&S.phase!=="setup";
 }
 async function checkUpdate(){
   if(!RUNNING||Date.now()-upAt<60000) return;
@@ -2187,7 +2306,7 @@ function quiet(){return S.phase==="app"&&!ui.busy&&!sheetOpen()&&!typing()&&docu
 setInterval(()=>{const c=document.getElementById("clock");if(c) c.textContent=nowHM();},10000);
 setInterval(()=>{if(quiet()) refresh().then(scheduleRender);},60000);
 document.addEventListener("visibilitychange",()=>{
-  if(document.visibilityState==="visible") checkUpdate();
+  if(document.visibilityState==="visible"){checkUpdate();recheck();}
   if(quiet()) refresh().then(scheduleRender);
 });
 
