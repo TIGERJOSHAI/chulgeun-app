@@ -3,7 +3,7 @@
 
 /* ---------- constants ---------- */
 const CFG=window.APP_CONFIG||{};
-const VERSION="2026.12.08-1";
+const VERSION="2026.12.09-1";
 /* People sign in with an id. The auth server wants an email-shaped name, so an id is kept
    as id@ID_DOMAIN; no mail is ever sent there. Accounts made earlier with a real email
    keep working: anything typed with an @ is used as it is. */
@@ -282,6 +282,25 @@ function placeText(e){
 const UA=navigator.userAgent||"";
 const ON_ANDROID=/Android/i.test(UA);
 const ON_IOS=/iPhone|iPad|iPod/i.test(UA)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
+/* Where the page is running: in another app's built-in browser (KakaoTalk and the like, which
+   cannot put anything on the home screen), in a real browser, or already opened from its icon. */
+const IN_KAKAO=/KAKAOTALK/i.test(UA);
+const IN_APP=IN_KAKAO||/NAVER\(inapp|DaumApps|\bLine\/|FBAN|FBAV|FB_IAB|Instagram|BAND\/|; wv\)/i.test(UA)||(ON_IOS&&!/Safari\//.test(UA));
+const IOS_SAFARI=ON_IOS&&!IN_APP&&/Version\//.test(UA)&&!/CriOS|FxiOS|EdgiOS|OPiOS|OPT\/|Whale|DuckDuckGo|YaBrowser|GSA\//.test(UA);
+const ON_SAMSUNG=/SamsungBrowser/i.test(UA);
+const ON_CHROME=ON_ANDROID&&!IN_APP&&/Chrome\//.test(UA)&&!/SamsungBrowser|Whale|EdgA|OPR\/|Firefox|DuckDuckGo|YaBrowser/i.test(UA);
+function standalone(){
+  try{
+    if(navigator.standalone===true) return true;
+    return !!window.matchMedia&&["standalone","fullscreen","minimal-ui"].some(m=>window.matchMedia("(display-mode: "+m+")").matches);
+  }catch(e){return false;}
+}
+/* Where the location switch is, for this kind of phone and the way the app was opened. */
+function switchHint(){
+  if(IN_APP&&!standalone()) return "이 화면에서는 위치를 확인할 수 없어요. "+(IN_KAKAO?"브라우저":ON_IOS?"Safari":"Chrome")+"에서 열어 주세요.";
+  if(ON_IOS) return "설정에서 ‘위치 서비스’가 켜져 있고 Safari의 ‘위치’가 허용인지 확인해 주세요.";
+  return standalone()?"휴대폰 설정에서 이 앱의 위치를 허용으로 바꿔 주세요.":"브라우저 설정에서 이 사이트의 위치를 허용으로 바꿔 주세요.";
+}
 const mapWeb=(lat,lng,title)=>"https://map.naver.com/?lng="+lng+"&lat="+lat+"&title="+encodeURIComponent(title);
 function mapTarget(lat,lng,title){
   const web=mapWeb(lat,lng,title);
@@ -421,7 +440,7 @@ async function enter(){
     return;
   }
   /* Location was switched off for this site since last time: the app closes again, and the record says so. */
-  if(S.phase==="app"&&(await permState())==="denied"){gate.code=1;await refuse();return;}
+  if(S.phase==="app"&&(await permState())==="denied"){gate.code=1;gate.hint=true;await refuse();return;}
   renderAll();
 }
 async function doJoin(code,name){
@@ -481,7 +500,7 @@ function getPosition(){
   });
 }
 function geoErrText(code){
-  if(code===1) return "위치 권한이 꺼져 있어요. 브라우저 설정에서 위치를 허용한 뒤 다시 시도해 주세요.";
+  if(code===1) return "위치 권한이 꺼져 있어요. "+(ON_IOS?"설정에서 ‘위치 서비스’와 Safari의 ‘위치’를":standalone()?"휴대폰 설정에서 이 앱의 위치를":"브라우저 설정에서 위치를")+" 허용한 뒤 다시 시도해 주세요.";
   if(code===3) return "위치 확인이 오래 걸려요. 창가나 실외에서 다시 시도해 주세요.";
   if(code===0) return "이 브라우저는 위치 확인을 지원하지 않아요.";
   return "지금 위치를 확인할 수 없어요. 잠시 뒤 다시 시도해 주세요.";
@@ -750,7 +769,8 @@ function viewAuth(){
   f.append(h("button",{class:"btn primary wide",type:"submit",disabled:ui.authBusy},ui.authBusy?"확인하는 중":(up?"가입하기":"로그인")));
   f.addEventListener("submit",e=>{e.preventDefault();if(!ui.authBusy)(up?doSignup:doLogin)();});
   return [h("div",{class:"gate"},
-    h("div",null,h("p",{class:"gate-title"},up?"가입":"출퇴근")),
+    h("div",{class:"gate-head"},h("p",{class:"gate-title"},up?"가입":"출퇴근"),
+      installKind()?h("button",{class:"btn small",type:"button",onclick:installTap},"앱 설치"):null),
     f,
     h("button",{class:"btn-quiet center",type:"button",onclick:()=>{ui.authMode=up?"login":"signup";ui.authErr="";renderAll();}},
       up?"로그인하기":"가입하기"),
@@ -847,8 +867,13 @@ async function runGate(byTap){
   if(my!==gate.run||S.phase!=="consent") return;
   if(r==="granted"){await agree();return;}
   gate.code=r==="unsupported"?0:1;
-  /* Refused at once after a tap: the browser did not even ask, so say where the switch is. */
-  gate.hint=!!byTap&&r==="denied"&&Date.now()-t0<1000;
+  /* Answered in an instant, or no way to ask at all: the phone decided by itself and nobody
+     was asked. That is a switch to find, not a person's "no", so nothing goes on record and
+     the screen says where the switch is. (An iPhone reports "not asked yet" even when the
+     site is set to deny, so this cannot be known before asking.) */
+  const byItself=r==="unsupported"||Date.now()-t0<1000;
+  gate.hint=byItself&&r==="denied";
+  if(byItself){gate.state="blocked";renderAll();return;}
   await refuse();
 }
 function startGate(){
@@ -882,9 +907,11 @@ function viewBlocked(){
   return [h("div",{class:"gate"},
     h("div",null,h("p",{class:"gate-title"},"앱을 닫았어요"),
       h("p",{class:"gate-sub"},gate.code===0?"이 브라우저에서는 쓸 수 없어요. Safari나 Chrome에서 열어 주세요.":"위치 사용에 동의해야 쓸 수 있어요.")),
-    gate.hint?h("p",{class:"note"},"브라우저 설정에서 이 사이트의 위치를 허용으로 바꿔 주세요."):null,
+    gate.hint?h("p",{class:"note"},switchHint()):null,
     h("div",{class:"btn-row"},
       h("button",{class:"btn primary",type:"button",onclick:()=>runGate(true)},"다시 시도"),
+      /* Refused by another app's built-in browser: the way out to a real one. */
+      gate.hint&&IN_APP&&!standalone()&&(IN_KAKAO||ON_ANDROID)?h("a",{class:"btn",id:"gate-out",href:outsideHref()},(IN_KAKAO?"브라우저":"Chrome")+"에서 열기"):null,
       h("button",{class:"btn",type:"button",onclick:doLogout},"로그아웃")))];
 }
 function viewDeclined(){
@@ -1015,6 +1042,7 @@ function recentSection(){
 function viewToday(){
   const me=S.me.id,k=todayKey(),carry=openShift(),r=dayRec(me,carry||k),lv=leaveOn(me,k);
   const out=banners();
+  out.push(installStrip());
   const notices=myNotices();
   if(notices.length){
     out.push(h("section",{class:"notice"},h("h2",null,"새 알림"),
@@ -1209,7 +1237,7 @@ function viewMe(){
     }},ui.withdrawArmed?"한 번 더 누르면 철회돼요":"동의 철회"))));
   out.push(h("section",{class:"sec"},
     h("div",{class:"btn-row"},
-      installEvt?h("button",{class:"btn",type:"button",onclick:()=>{const e=installEvt;installEvt=null;try{e.prompt();}catch(_){}renderAll();}},"홈 화면에 추가"):null,
+      installKind()?h("button",{class:"btn",type:"button",onclick:installTap},"앱 설치"):null,
       h("button",{class:"btn",type:"button",onclick:doLogout},"로그아웃")),
     h("p",{class:"ver"},"버전 "+VERSION)));
   return out;
@@ -1243,6 +1271,7 @@ function viewMToday(){
   const rows=ids.map(id=>({id:id,st:dayState(id,k)}));
   const cnt=s=>rows.filter(x=>s.indexOf(x.st)>=0).length;
   const out=banners();
+  out.push(installStrip());
   out.push(h("div",{class:"stepper"},
     h("button",{class:"btn small",type:"button",onclick:()=>{ui.mDay=prevWorkday(k);renderAll();}},"이전 근무일"),
     h("p",{class:"stepper-label"},fmtDay(k,true)+(k===today?" 오늘":""),S.off[k]?h("small",null,S.off[k].name):null),
@@ -1914,21 +1943,162 @@ function scheduleRender(){
 }
 viewEl.addEventListener("focusout",()=>{if(deferred){deferred=false;setTimeout(scheduleRender,400);}});
 
-/* ---------- install: a button only where the browser offers one-tap install ---------- */
+/* ---------- install: from a link to an icon on the phone ---------- */
+/* Android browsers hand the page a ready-made install question, and what it installs is a real
+   entry among the phone's apps. An iPhone has nothing like it: the person adds the page to the
+   home screen from Safari's share menu, so the app shows those three steps instead. Inside
+   another app's browser neither works, and the one useful button opens a real browser.
+   Nothing here is shown once the app is running from its icon. */
 let installEvt=null;
+const mem={
+  get:k=>{try{return localStorage.getItem(k);}catch(e){return null;}},
+  set:(k,v)=>{try{localStorage.setItem(k,v);}catch(e){}}
+};
 window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();installEvt=e;scheduleRender();});
-window.addEventListener("appinstalled",()=>{installEvt=null;scheduleRender();});
+window.addEventListener("appinstalled",()=>{
+  installEvt=null;mem.set("cg-installed","1");scheduleRender();
+  toast(ON_ANDROID||ON_IOS?"설치했어요. 홈 화면이나 앱 목록의 ‘출퇴근’으로 열어 주세요.":"설치했어요.",null,8000);
+});
+function installKind(){
+  if(standalone()) return null;
+  if(installEvt) return "ask";
+  if(ON_ANDROID) return IN_APP?"outside":"menu";
+  if(ON_IOS) return IOS_SAFARI?"safari":IN_KAKAO?"outside":"copy";
+  return null;
+}
+function installTap(){
+  const k=installKind();
+  if(!k) return;
+  if(k!=="ask"){installSheet(k);return;}
+  /* The browser's question can be put once. After a "no", the next tap shows where the menu item is. */
+  const e=installEvt;installEvt=null;
+  try{const p=e.prompt();if(p&&p.catch) p.catch(()=>{});}catch(_){if(ON_ANDROID) installSheet("menu");}
+  scheduleRender();
+}
+/* On a phone that still uses the app in a browser tab: one line, until installed or dismissed. */
+function installStrip(){
+  const k=installKind();
+  if(!k||!(ON_ANDROID||ON_IOS)||mem.get("cg-install-hide")) return null;
+  if(k!=="ask"&&mem.get("cg-installed")) return null;
+  return h("div",{class:"getapp"},
+    h("p",null,"앱 아이콘으로 바로 열기"),
+    h("button",{class:"btn small",type:"button",onclick:installTap},"앱 설치"),
+    h("button",{class:"btn-quiet del",type:"button","aria-label":"앱 설치 안내 닫기",onclick:()=>{mem.set("cg-install-hide","1");renderAll();}},"닫기"));
+}
+/* The share mark on an iPhone: a tray with an arrow leaving it. */
+function shareMark(){
+  return sv("svg",{class:"ic",viewBox:"0 0 24 24",width:"18",height:"18",fill:"none",stroke:"currentColor","stroke-width":"1.8","stroke-linecap":"round","stroke-linejoin":"round","aria-hidden":"true"},
+    sv("path",{d:"M12 15V3.5M8.2 7.2 12 3.5l3.8 3.7M8 10.5H6.2v10h11.6v-10H16"}));
+}
+/* This page's address. From the sign-up form it keeps the invite code the person arrived with. */
+function selfUrl(){
+  const base=location.origin+location.pathname;
+  const c=S.phase==="auth"&&ui.authMode==="signup"?ui.auth.code.trim():"";
+  return c?base+"#join-"+encodeURIComponent(c):base;
+}
+/* Out of another app's browser. KakaoTalk has its own way to hand a page to the phone's
+   browser; elsewhere on Android the page asks for Chrome by name. */
+function chromeHref(){
+  return "intent://"+location.host+location.pathname+"#Intent;scheme="+location.protocol.replace(":","")+";package=com.android.chrome;end";
+}
+function outsideHref(){
+  return IN_KAKAO?"kakaotalk://web/openExternal?url="+encodeURIComponent(selfUrl()):chromeHref();
+}
+function copyRow(){
+  const url=selfUrl();
+  const inp=h("input",{type:"text",id:"ins-url",readonly:true,value:url,"aria-label":"앱 주소"});
+  const done=()=>toast("주소를 복사했어요.");
+  const byHand=()=>{
+    let ok=false;
+    try{inp.focus();inp.select();ok=document.execCommand("copy");}catch(e){}
+    if(ok) done(); else toast("주소를 길게 눌러 복사해 주세요.");
+  };
+  return h("div",{class:"copyrow"},inp,
+    h("button",{class:"btn",type:"button",onclick:()=>{
+      if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(url).then(done,byHand);
+      else byHand();
+    }},"주소 복사"));
+}
+function installSheet(kind){
+  openSheet("앱 설치",()=>{
+    const b=h("div",{class:"sheet-body"}),k=t=>h("b",null,t);
+    if(kind==="safari"){
+      b.append(h("ol",{class:"steps"},
+          h("li",null,"공유 버튼(",shareMark(),")을 눌러요.",h("p",{class:"sub"},"안 보이면 ⋯ 를 먼저 눌러요.")),
+          h("li",null,k("홈 화면에 추가"),"를 눌러요."),
+          h("li",null,k("추가"),"를 눌러요.")),
+        h("p",{class:"sub"},"홈 화면에 생긴 ‘출퇴근’을 열고 한 번만 다시 로그인하면 돼요."));
+    }else if(kind==="menu"){
+      /* Samsung Internet words its menu differently, and only Chrome is known to hand over
+         its own install question, so other browsers also get a way across to Chrome. */
+      b.append(h("ol",{class:"steps"},ON_SAMSUNG?[
+          h("li",null,"아래쪽 메뉴(",k("≡"),")를 눌러요."),
+          h("li",null,k("현재 페이지 추가"),"를 누르고 ",k("홈 화면"),"을 골라요."),
+          h("li",null,k("추가"),"를 눌러요.")]:[
+          h("li",null,"브라우저 메뉴(",k("⋮"),")를 눌러요."),
+          h("li",null,k("홈 화면에 추가")," 또는 ",k("앱 설치"),"를 눌러요."),
+          h("li",null,k("설치")," 또는 ",k("추가"),"를 눌러요.")]),
+        h("p",{class:"sub"},"이미 설치했다면 홈 화면이나 앱 목록의 ‘출퇴근’으로 열면 돼요."));
+      if(!ON_CHROME) b.append(h("a",{class:"btn-quiet center",id:"ins-chrome",href:chromeHref()},"Chrome에서 열어 설치하기"));
+    }else if(kind==="outside"){
+      b.append(h("p",null,"이 화면에서는 설치할 수 없어요."),
+        h("a",{class:"btn primary wide",id:"ins-out",href:outsideHref()},(IN_KAKAO?"브라우저":"Chrome")+"에서 열기"),
+        h("p",{class:"sub"},"안 열리면 주소를 복사해 "+(ON_IOS?"Safari":"Chrome")+"에 붙여 넣어 주세요."),
+        copyRow());
+    }else{
+      b.append(h("p",null,"iPhone에서는 Safari로 열어야 설치할 수 있어요."),copyRow());
+    }
+    return b;
+  });
+}
+
+/* ---------- staying current ---------- */
+/* An app opened from its icon can sit in the background for days, still running the script it
+   started with. Each time it comes back to the front it reads the page on the server once; if
+   that page names a newer script, the app reloads itself. Never while something is being
+   typed, saved or asked, and never twice in a quarter of an hour for the same version. */
+const RUNNING=(()=>{try{const t=document.querySelector('script[src^="app.js"]');return t?t.getAttribute("src"):"";}catch(e){return "";}})();
+let upAt=0;
+function restful(){
+  if(sheetOpen()||typing()||ui.busy||ui.authBusy||document.visibilityState!=="visible") return false;
+  if(S.phase==="app"){
+    /* The leave form exists from the first look at its tab; it counts only once someone has changed it. */
+    const lf=ui.leaveForm,d=lf&&nextWorkday(todayKey());
+    return !ui.place&&!ui.memo&&!ui.missTime&&!ui.geoErr&&!(lf&&(lf.kind!=="full"||lf.from!==d||lf.to!==d));
+  }
+  if(S.phase==="auth"){const a=ui.auth;return !(a.name||a.id||a.password||a.password2||a.code);}
+  return S.phase!=="consent"&&S.phase!=="join"&&S.phase!=="setup";
+}
+async function checkUpdate(){
+  if(!RUNNING||Date.now()-upAt<60000) return;
+  upAt=Date.now();
+  try{
+    const r=await fetch("./",{cache:"no-cache"});
+    if(!r.ok) return;
+    const m=/<script src="(app\.js[^"]*)"/.exec(await r.text());
+    if(!m||m[1]===RUNNING) return;
+    if(!restful()){upAt=0;return;}
+    const last=(sessionStorage.getItem("cg-up")||"").split("|");
+    if(last[0]===m[1]&&Date.now()-(+last[1]||0)<900000) return;
+    sessionStorage.setItem("cg-up",m[1]+"|"+Date.now());
+    location.reload();
+  }catch(e){}
+}
 
 /* ---------- clock and background refresh ---------- */
 function quiet(){return S.phase==="app"&&!ui.busy&&!sheetOpen()&&!typing()&&document.visibilityState==="visible";}
 setInterval(()=>{const c=document.getElementById("clock");if(c) c.textContent=nowHM();},10000);
 setInterval(()=>{if(quiet()) refresh().then(scheduleRender);},60000);
-document.addEventListener("visibilitychange",()=>{if(quiet()) refresh().then(scheduleRender);});
+document.addEventListener("visibilitychange",()=>{
+  if(document.visibilityState==="visible") checkUpdate();
+  if(quiet()) refresh().then(scheduleRender);
+});
 
 /* ---------- start ---------- */
 async function boot(){
   if(!sb){S.phase="noconfig";renderAll();return;}
   renderAll();
+  checkUpdate();
   try{const r=await sb.auth.getSession();S.session=r.data.session;}catch(e){S.session=null;}
   sb.auth.onAuthStateChange((ev,sess)=>{
     if(ev==="SIGNED_OUT"){
