@@ -3,7 +3,7 @@
 
 /* ---------- constants ---------- */
 const CFG=window.APP_CONFIG||{};
-const VERSION="2026.12.09-3";
+const VERSION="2026.12.09-4";
 /* People sign in with an id. The auth server wants an email-shaped name, so an id is kept
    as id@ID_DOMAIN; no mail is ever sent there. Accounts made earlier with a real email
    keep working: anything typed with an @ is used as it is. */
@@ -1761,6 +1761,21 @@ function viewMRequests(){
   return out;
 }
 
+/* Put text on the clipboard: the browser's own way first, the old way if that is refused. */
+function copyText(text){
+  const byHand=()=>{
+    const t=h("textarea",{readonly:true,"aria-hidden":"true",tabindex:"-1",style:"position:fixed;top:0;left:0;width:1px;height:1px;opacity:0"});
+    t.value=text;
+    document.body.appendChild(t);
+    let ok=false;
+    try{t.focus();t.select();t.setSelectionRange(0,text.length);ok=document.execCommand("copy");}catch(e){}
+    t.remove();
+    return ok;
+  };
+  if(navigator.clipboard&&navigator.clipboard.writeText) return navigator.clipboard.writeText(text).then(()=>true,byHand);
+  return Promise.resolve(byHand());
+}
+
 /* ---------- view: manager, settings ---------- */
 function companySheet(){
   const s=S.settings;
@@ -1878,14 +1893,13 @@ function memberSheet(id){
 }
 function viewMSettings(){
   const s=S.settings,out=banners(),today=todayKey();
-  const url=location.origin+location.pathname;
-  /* The link opens the sign-up form with the code already filled in. */
-  const invite="출퇴근 앱 가입: "+url+"#join-"+encodeURIComponent(s.invite_code)+"\n초대 코드: "+s.invite_code;
+  /* The link opens the sign-up form with the code already filled in. What is copied is the
+     link and nothing else: a link with words around it does not open when pasted. */
+  const link=location.origin+location.pathname+"#join-"+encodeURIComponent(s.invite_code);
   out.push(h("section",{class:"sec"},h("h2",null,"직원 초대"),
     h("div",{class:"sec-head"},h("p",{class:"code"},s.invite_code),
       h("button",{class:"btn small",type:"button",onclick:()=>{
-        if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(invite).then(()=>toast("복사했어요."),()=>toast("복사하지 못했어요."));
-        else toast("복사하지 못했어요.");
+        copyText(link).then(ok=>toast(ok?"초대 링크를 복사했어요.":"복사하지 못했어요."));
       }},"초대 링크 복사"))));
 
   const next=Object.keys(S.off).sort().find(k=>k>=today&&!isWeekend(k));
@@ -1920,7 +1934,27 @@ function go(v){
   viewEl.scrollTop=0;
   if(S.phase==="app"&&!ui.busy) refresh().then(scheduleRender);
 }
+/* An invite link ends in "#join-" and the code. Links travel inside sentences, and a pasted
+   message can leave words glued on after the code, so the code ends at the first space or
+   line break. A code itself never has one. */
+function codeFromHash(hash){
+  const m=/^#join-(.+)$/.exec(hash||"");
+  if(!m) return null;
+  let t=m[1];
+  try{t=decodeURIComponent(t);}catch(e){}
+  return t.trim().split(/\s/)[0].slice(0,20);
+}
+/* Take the code out of the address and into the sign-up form. True when the address held one. */
+function takeInvite(){
+  const c=codeFromHash(location.hash);
+  if(c===null) return false;
+  try{history.replaceState(null,"",location.pathname+location.search);}catch(e){}
+  if(!S.session){ui.authMode="signup";ui.auth.code=c;ui.authErr="";}
+  return true;
+}
 window.addEventListener("hashchange",()=>{
+  /* an invite link opened while the page is already there changes only the tail of the address */
+  if(takeInvite()){if(S.phase==="auth") renderAll();return;}
   const v=(location.hash||"").slice(1);
   if(VIEWS.indexOf(v)>=0&&v!==ui.view){ui.view=v;renderAll();viewEl.scrollTop=0;}
 });
@@ -2169,11 +2203,7 @@ async function boot(){
       setTimeout(()=>{if(S.phase!=="auth"){resetState();S.phase="auth";closeSheet();renderAll();}},0);
     } else if(sess) S.session=sess;
   });
-  const jm=/^#join-(.+)$/.exec(location.hash||"");
-  if(jm){
-    try{history.replaceState(null,"",location.pathname+location.search);}catch(e){}
-    if(!S.session){ui.authMode="signup";try{ui.auth.code=decodeURIComponent(jm[1]).slice(0,20);}catch(e){}}
-  }
+  takeInvite();
   if(S.session) await enter();
   else{S.phase="auth";renderAll();}
 }
